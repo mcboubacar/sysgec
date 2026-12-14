@@ -78,7 +78,7 @@ Le canal email SMTP est configurable mais reste désactivé par défaut ; les no
 - mise à jour de Next.js vers 16.5.1 pour supprimer les vulnérabilités npm détectées ;
 - ADR sur le remplacement de l’image locale MinIO indisponible par RustFS, sans changement du contrat S3.
 
-Les exercices OCR/ClamAV complets, la restauration d’un realm Keycloak réel et le déploiement TLS de production restent des validations d’environnement à planifier avec les secrets et certificats de l’institution.
+Les contrôles automatisés de cloisonnement, quarantaine, signature binaire, reprise OCR et concurrence sont couverts. Un contrôle réel ClamAV et un OCR réel dans l’image backend ont également été exécutés. La restauration d’un realm Keycloak réel et le déploiement TLS de production restent des validations d’environnement à planifier avec les secrets et certificats de l’institution.
 
 Chaque phase doit inclure migration, tests pertinents, documentation et rapport vérifiable avant validation de la suivante.
 

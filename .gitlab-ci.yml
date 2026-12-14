@@ -1,0 +1,23 @@
+stages:
+  - test
+
+backend:
+  stage: test
+  image: python:3.12-slim
+  script:
+    - pip install --no-cache-dir uv
+    - cd backend
+    - uv sync --dev
+    - uv run pytest tests -q -p no:cacheprovider
+    - uv run ruff check .
+    - uv run ruff format --check .
+
+frontend:
+  stage: test
+  image: node:22-alpine
+  script:
+    - cd frontend
+    - npm ci
+    - npm run lint
+    - npm run typecheck
+    - npm run build

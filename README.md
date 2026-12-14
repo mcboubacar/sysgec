@@ -2,7 +2,7 @@
 
 Application institutionnelle de gestion électronique du courrier administratif. Le cahier des charges complet est dans [`SPECIFICATION.md`](SPECIFICATION.md).
 
-Les phases 1 à 7 fournissent le socle technique, l’organisation, l’authentification OIDC, les workflows entrant/départ, le dépôt documentaire sécurisé, l’OCR asynchrone, la recherche, l’archivage, les notifications internes, les tableaux de bord, les exports contrôlés, la sécurité applicative, la résilience, la sauvegarde/restauration et la supervision. Le détail des validations restantes figure dans [`docs/implementation-plan.md`](docs/implementation-plan.md).
+Les phases 1 à 7 fournissent le socle technique, l’organisation, l’authentification OIDC, les workflows entrant/départ, le dépôt documentaire sécurisé, l’OCR asynchrone, la recherche, l’archivage, les notifications internes, les tableaux de bord, les exports contrôlés, la sécurité applicative, la résilience, la sauvegarde/restauration et la supervision. Le frontend dispose maintenant d’un premier poste de pilotage métier ; son branchement API/OIDC et ses écrans détaillés restent à finaliser. Le détail figure dans [`docs/implementation-plan.md`](docs/implementation-plan.md).
 
 ```bash
 cp .env.example .env
