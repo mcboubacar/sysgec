@@ -1,0 +1,409 @@
+import pytest
+from app.models import Base, Document, DocumentSecurityStatus, OcrStatus
+from app.schemas import UserContext
+from app.security import current_user
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+
+
+@pytest.mark.asyncio
+async def test_health(client):
+    response = await client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+
+    ready = await client.get("/ready")
+    assert ready.status_code == 200
+    assert ready.json() == {"status": "ready"}
+    metrics = await client.get("/metrics")
+    assert metrics.status_code == 200
+    assert "sysgec_http_requests_total" in metrics.text
+
+
+@pytest.mark.asyncio
+async def test_me_requires_provisioned_user(client):
+    response = await client.get("/api/v1/me")
+    assert response.status_code == 200
+    assert response.json()["email"] == "admin@example.test"
+
+
+@pytest.mark.asyncio
+async def test_functional_admin_can_create_and_list_units(client):
+    create = await client.post(
+        "/api/v1/organization/units", json={"name": "Direction générale", "code": "DG"}
+    )
+    assert create.status_code == 201
+    assert create.json()["code"] == "DG"
+    listed = await client.get("/api/v1/organization/units")
+    assert listed.status_code == 200
+    assert [unit["code"] for unit in listed.json()] == ["DG"]
+
+
+@pytest.mark.asyncio
+async def test_mail_office_can_register_and_read_incoming(client):
+    create = await client.post(
+        "/api/v1/incoming",
+        json={
+            "subject": "Demande de collaboration",
+            "summary": "Courrier reçu pour instruction.",
+            "received_at": "2026-12-14T10:00:00Z",
+            "external_reference": "EXT-42",
+            "channel": "POSTAL",
+            "priority": "HIGH",
+            "confidentiality": "RESTRICTED",
+            "sender": {"name": "Institution partenaire", "organization": "Partenaire"},
+            "recipients": [{"name": "Direction générale", "organization": "SYSGEC"}],
+        },
+    )
+    assert create.status_code == 201
+    body = create.json()
+    assert body["reference"].startswith("ARR-2026-")
+    assert body["status"] == "REGISTERED"
+    assert body["sender"]["contact"]["name"] == "Institution partenaire"
+    listed = await client.get("/api/v1/incoming")
+    assert listed.status_code == 200
+    assert listed.json()[0]["id"] == body["id"]
+
+
+@pytest.mark.asyncio
+async def test_technical_admin_does_not_get_business_read_access(client):
+    async def system_admin():
+        return UserContext(subject="subject-1", email="admin@example.test", roles=["SYSTEM_ADMIN"])
+
+    from app.main import app
+
+    app.dependency_overrides[current_user] = system_admin
+    response = await client.get("/api/v1/incoming")
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_routing_assignment_processing_and_motivated_closure(client):
+    from app.main import app
+
+    incoming = await client.post(
+        "/api/v1/incoming",
+        json={
+            "subject": "Courrier à ventiler",
+            "received_at": "2026-12-14T10:00:00Z",
+            "sender": {"name": "Expéditeur"},
+        },
+    )
+    unit = await client.post(
+        "/api/v1/organization/units", json={"name": "Direction technique", "code": "DT"}
+    )
+    correspondence = incoming.json()
+    unit_id = unit.json()["id"]
+
+    async def routing_authority():
+        return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"])
+
+    app.dependency_overrides[current_user] = routing_authority
+    submitted = await client.post(
+        f"/api/v1/correspondences/{correspondence['id']}/submit-routing",
+        json={"expected_row_version": 1},
+    )
+    assert submitted.status_code == 200
+    assigned = await client.post(
+        f"/api/v1/correspondences/{correspondence['id']}/assign",
+        json={"expected_row_version": 2, "organizational_unit_id": unit_id},
+    )
+    assert assigned.status_code == 200
+    assert assigned.json()["status"] == "ASSIGNED"
+
+    async def unit_manager():
+        return UserContext(subject="subject-1", roles=["UNIT_MANAGER"], unit_ids=[unit_id])
+
+    app.dependency_overrides[current_user] = unit_manager
+    started = await client.post(
+        f"/api/v1/correspondences/{correspondence['id']}/start",
+        json={"expected_row_version": 3},
+    )
+    assert started.status_code == 200
+    detail = await client.get(f"/api/v1/correspondences/{correspondence['id']}")
+    assert detail.status_code == 200
+    instruction = await client.post(
+        f"/api/v1/correspondences/{correspondence['id']}/instructions",
+        json={"text": "Analyser le courrier et proposer une suite."},
+    )
+    assert instruction.status_code == 201
+    closed = await client.post(
+        f"/api/v1/correspondences/{correspondence['id']}/close-without-reply",
+        json={
+            "expected_row_version": 4,
+            "reason": "Information seulement, aucune réponse requise.",
+        },
+    )
+    assert closed.status_code == 200
+    assert closed.json()["status"] == "CLOSED_WITHOUT_REPLY"
+
+
+@pytest.mark.asyncio
+async def test_stale_transition_is_rejected(client):
+    from app.main import app
+
+    incoming = await client.post(
+        "/api/v1/incoming",
+        json={
+            "subject": "Version concurrente",
+            "received_at": "2026-12-14T10:00:00Z",
+            "sender": {"name": "A"},
+        },
+    )
+
+    async def routing_authority():
+        return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"])
+
+    app.dependency_overrides[current_user] = routing_authority
+    first = await client.post(
+        f"/api/v1/correspondences/{incoming.json()['id']}/submit-routing",
+        json={"expected_row_version": 1},
+    )
+    stale = await client.post(
+        f"/api/v1/correspondences/{incoming.json()['id']}/submit-routing",
+        json={"expected_row_version": 1},
+    )
+    assert first.status_code == 200
+    assert stale.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_outgoing_full_workflow_with_return_and_locked_signature(client):
+    from app.main import app
+
+    created = await client.post(
+        "/api/v1/outgoing",
+        json={
+            "subject": "Réponse officielle",
+            "origin": "SPONTANEOUS",
+            "draft_text": "Version initiale de la réponse.",
+            "recipients": [{"name": "Administration partenaire"}],
+        },
+    )
+    assert created.status_code == 201
+    outgoing = created.json()
+    outgoing_id = outgoing["id"]
+
+    submitted = await client.post(
+        f"/api/v1/outgoing/{outgoing_id}/submit",
+        json={"expected_row_version": 1},
+    )
+    assert submitted.status_code == 200
+
+    async def approver():
+        return UserContext(subject="subject-1", roles=["APPROVER"])
+
+    app.dependency_overrides[current_user] = approver
+    rejected = await client.post(
+        f"/api/v1/outgoing/{outgoing_id}/reject",
+        json={"expected_row_version": 2, "comment": "Préciser la base juridique."},
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "RETURNED"
+    notifications = await client.get("/api/v1/notifications", params={"unread_only": True})
+    assert notifications.status_code == 200
+    assert notifications.json()[0]["notification_type"] == "RETURNED_FOR_CORRECTION"
+    notification_id = notifications.json()[0]["id"]
+    marked = await client.post(f"/api/v1/notifications/{notification_id}/read")
+    assert marked.status_code == 200
+    assert marked.json()["read_at"] is not None
+
+    async def writer():
+        return UserContext(subject="subject-1", roles=["MAIL_OFFICE"])
+
+    app.dependency_overrides[current_user] = writer
+    revised = await client.post(
+        f"/api/v1/outgoing/{outgoing_id}/versions",
+        json={"content_text": "Version corrigée de la réponse."},
+    )
+    assert revised.status_code == 201
+    assert revised.json()["current_version_number"] == 2
+    resubmitted = await client.post(
+        f"/api/v1/outgoing/{outgoing_id}/submit",
+        json={"expected_row_version": 3},
+    )
+    assert resubmitted.status_code == 200
+
+    app.dependency_overrides[current_user] = approver
+    approved = await client.post(
+        f"/api/v1/outgoing/{outgoing_id}/approve",
+        json={"expected_row_version": 4},
+    )
+    assert approved.status_code == 200
+    requested = await client.post(
+        f"/api/v1/outgoing/{outgoing_id}/request-signature",
+        json={"expected_row_version": 5},
+    )
+    assert requested.status_code == 200
+
+    async def signatory():
+        return UserContext(subject="subject-1", roles=["SIGNATORY"])
+
+    app.dependency_overrides[current_user] = signatory
+    signed = await client.post(
+        f"/api/v1/outgoing/{outgoing_id}/sign",
+        json={
+            "expected_row_version": 6,
+            "signed_document_reference": "pending-object-storage/signed-1.pdf",
+        },
+    )
+    assert signed.status_code == 200
+    assert signed.json()["status"] == "SIGNED"
+    assert signed.json()["current_version_locked"] is True
+
+    app.dependency_overrides[current_user] = writer
+    registered = await client.post(
+        f"/api/v1/outgoing/{outgoing_id}/register",
+        json={"expected_row_version": 7},
+    )
+    assert registered.status_code == 200
+    assert registered.json()["official_number"].startswith("DEP-2026-")
+    dispatched = await client.post(
+        f"/api/v1/outgoing/{outgoing_id}/dispatch",
+        json={
+            "expected_row_version": 8,
+            "proof_reference": "dispatch-proof-1",
+            "dispatched_at": "2026-12-14T12:00:00Z",
+        },
+    )
+    assert dispatched.status_code == 200
+    closed = await client.post(
+        f"/api/v1/outgoing/{outgoing_id}/close",
+        json={"expected_row_version": 9},
+    )
+    assert closed.status_code == 200
+    assert closed.json()["status"] == "CLOSED"
+
+    archived = await client.post(
+        f"/api/v1/correspondences/{outgoing_id}/archive",
+        json={"retention_rule": "10 ans", "physical_location": "MAG-01"},
+    )
+    assert archived.status_code == 200
+    assert archived.json()["correspondence_id"] == outgoing_id
+
+    listed = await client.get("/api/v1/archive")
+    assert listed.status_code == 200
+    assert listed.json()[0]["correspondence_id"] == outgoing_id
+
+    async def functional_admin():
+        return UserContext(subject="subject-1", roles=["FUNCTIONAL_ADMIN"])
+
+    app.dependency_overrides[current_user] = functional_admin
+    reopened = await client.post(
+        f"/api/v1/correspondences/{outgoing_id}/archive/reopen",
+        json={"reason": "Contrôle complémentaire demandé par la direction."},
+    )
+    assert reopened.status_code == 200
+    assert reopened.json()["reopened_reason"].startswith("Contrôle")
+
+
+@pytest.mark.asyncio
+async def test_document_upload_search_and_download(client):
+    incoming = await client.post(
+        "/api/v1/incoming",
+        json={
+            "subject": "Contrat de coopération",
+            "summary": "Pièce jointe à conserver.",
+            "received_at": "2026-12-14T10:00:00Z",
+            "sender": {"name": "Partenaire"},
+        },
+    )
+    assert incoming.status_code == 201
+    correspondence_id = incoming.json()["id"]
+    uploaded = await client.post(
+        f"/api/v1/correspondences/{correspondence_id}/documents",
+        files={"file": ("contrat.pdf", b"%PDF-1.4\n", "application/pdf")},
+    )
+    assert uploaded.status_code == 201
+    document = uploaded.json()
+    assert document["security_status"] == "CLEAN"
+    assert document["ocr_status"] == "QUEUED"
+
+    downloaded = await client.get(f"/api/v1/documents/{document['id']}/download")
+    assert downloaded.status_code == 200
+    assert downloaded.json()["url"].startswith("memory://")
+
+    search = await client.get("/api/v1/search", params={"q": "Contrat"})
+    assert search.status_code == 200
+    assert search.json()[0]["correspondence_id"] == correspondence_id
+
+    rejected = await client.post(
+        f"/api/v1/correspondences/{correspondence_id}/documents",
+        files={"file": ("contrat.exe", b"MZ", "application/octet-stream")},
+    )
+    assert rejected.status_code == 415
+
+
+@pytest.mark.asyncio
+async def test_dashboard_and_controlled_exports(client):
+    incoming = await client.post(
+        "/api/v1/incoming",
+        json={
+            "subject": "Indicateur de suivi",
+            "received_at": "2026-12-14T10:00:00Z",
+            "sender": {"name": "Partenaire"},
+        },
+    )
+    assert incoming.status_code == 201
+
+    dashboard = await client.get("/api/v1/dashboard")
+    assert dashboard.status_code == 200
+    assert dashboard.json()["received"] == 1
+    assert dashboard.json()["sent"] == 0
+
+    csv_export = await client.get(
+        "/api/v1/reports/correspondences/export", params={"format": "csv"}
+    )
+    assert csv_export.status_code == 200
+    assert "reference,type,subject" in csv_export.text
+
+    xlsx_export = await client.get(
+        "/api/v1/reports/correspondences/export", params={"format": "xlsx"}
+    )
+    assert xlsx_export.status_code == 200
+    assert xlsx_export.content[:2] == b"PK"
+
+
+def test_ocr_failure_can_be_retried_without_losing_document(tmp_path, monkeypatch):
+    import app.worker as worker
+
+    database_path = tmp_path / "resilience.db"
+    engine = create_engine(f"sqlite:///{database_path}")
+    Base.metadata.create_all(engine)
+    document = Document(
+        correspondence_id="00000000-0000-0000-0000-000000000001",
+        original_filename="scan.pdf",
+        mime_type="application/pdf",
+        size_bytes=5,
+        sha256="a" * 64,
+        storage_key="documents/scan.pdf",
+        security_status=DocumentSecurityStatus.CLEAN,
+        ocr_status=OcrStatus.QUEUED,
+    )
+    with Session(engine) as session:
+        session.add(document)
+        session.commit()
+        document_id = str(document.id)
+
+    monkeypatch.setattr(worker.settings, "database_url", f"sqlite:///{database_path}")
+
+    class Storage:
+        def get(self, _key):
+            return b"%PDF"
+
+    def failing_extract(*_args):
+        raise RuntimeError("OCR indisponible")
+
+    monkeypatch.setattr(worker, "get_storage", lambda: Storage())
+    monkeypatch.setattr(worker, "extract_text", failing_extract)
+    assert worker.process_document_ocr.run(document_id) == "FAILED"
+
+    monkeypatch.setattr(worker, "extract_text", lambda *args: "Texte récupéré")
+    assert worker.process_document_ocr.run(document_id) == "COMPLETED"
+    with Session(engine) as session:
+        stored = session.scalar(select(Document).where(Document.id == document_id))
+        assert stored is not None
+        assert stored.ocr_status == OcrStatus.COMPLETED
+        assert stored.extracted_text == "Texte récupéré"

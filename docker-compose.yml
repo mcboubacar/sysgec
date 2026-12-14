@@ -1,0 +1,135 @@
+name: sysgec
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: sysgec
+      POSTGRES_USER: sysgec
+      POSTGRES_PASSWORD: sysgec
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    ports: ["127.0.0.1:55432:5432"]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U sysgec -d sysgec"], interval: 5s, timeout: 5s, retries: 10}
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    command: start-dev --http-port=8080
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+    ports: ["8080:8080"]
+  object-storage:
+    image: rustfs/rustfs:1.0.6-glibc
+    command: /data
+    environment:
+      RUSTFS_ACCESS_KEY: sysgec
+      RUSTFS_SECRET_KEY: sysgec-development-secret
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    volumes: ["object-storage-data:/data"]
+  object-storage-init:
+    image: amazon/aws-cli:2.27.28
+    entrypoint: ["/bin/sh", "-c"]
+    command: >-
+      "until aws --endpoint-url http://object-storage:9000 s3api create-bucket --bucket sysgec-documents >/dev/null 2>&1 ||
+      [ \"$(aws --endpoint-url http://object-storage:9000 s3api list-buckets --query 'Buckets[?Name==`sysgec-documents`] | length(@)' --output text 2>/dev/null || true)\" = \"1\" ]; do sleep 2; done"
+    environment:
+      AWS_ACCESS_KEY_ID: sysgec
+      AWS_SECRET_ACCESS_KEY: sysgec-development-secret
+      AWS_DEFAULT_REGION: us-east-1
+    depends_on: {object-storage: {condition: service_started}}
+  redis:
+    image: redis:7-alpine
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 5s, retries: 10}
+  antivirus:
+    image: clamav/clamav:1.4
+    healthcheck: {test: ["CMD-SHELL", "clamdscan --ping 2 2"], interval: 30s, timeout: 10s, retries: 10}
+  backend:
+    build: {context: ./backend, dockerfile: Dockerfile}
+    env_file: [.env]
+    environment:
+      DATABASE_URL: postgresql+psycopg://sysgec:sysgec@postgres:5432/sysgec
+      STORAGE_ENDPOINT_URL: http://object-storage:9000
+      STORAGE_ACCESS_KEY: sysgec
+      STORAGE_SECRET_KEY: sysgec-development-secret
+      CELERY_ENABLED: "false"
+      CLAMAV_ENABLED: "true"
+      ALLOWED_HOSTS: localhost,127.0.0.1,backend
+      CORS_ORIGINS: http://localhost:3000
+      METRICS_ENABLED: "true"
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      object-storage-init: {condition: service_completed_successfully}
+      antivirus: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  worker:
+    build: {context: ./backend, dockerfile: Dockerfile}
+    command: uv run celery -A app.worker.celery_app worker --loglevel=INFO
+    env_file: [.env]
+    environment:
+      DATABASE_URL: postgresql+psycopg://sysgec:sysgec@postgres:5432/sysgec
+      STORAGE_ENDPOINT_URL: http://object-storage:9000
+      STORAGE_ACCESS_KEY: sysgec
+      STORAGE_SECRET_KEY: sysgec-development-secret
+      CELERY_ENABLED: "true"
+      CLAMAV_ENABLED: "true"
+    depends_on:
+      postgres: {condition: service_healthy}
+      object-storage-init: {condition: service_completed_successfully}
+      antivirus: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  scheduler:
+    build: {context: ./backend, dockerfile: Dockerfile}
+    command: uv run celery -A app.worker.celery_app beat --loglevel=INFO
+    env_file: [.env]
+    environment:
+      DATABASE_URL: postgresql+psycopg://sysgec:sysgec@postgres:5432/sysgec
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_ENDPOINT_URL: http://object-storage:9000
+      STORAGE_ACCESS_KEY: sysgec
+      STORAGE_SECRET_KEY: sysgec-development-secret
+      CELERY_ENABLED: "true"
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  frontend:
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm install && npm run dev"
+    volumes: ["./frontend:/app"]
+    ports: ["3000:3000"]
+    depends_on: [backend]
+  caddy:
+    image: caddy:2.9-alpine
+    profiles: [edge]
+    ports: ["${CADDY_HTTP_PORT:-80}:80", "${CADDY_HTTPS_PORT:-443}:443"]
+    volumes:
+      - ./infrastructure/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [backend, frontend]
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    profiles: [monitoring]
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./infrastructure/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    depends_on: [backend]
+  grafana:
+    image: grafana/grafana:11.5.2
+    profiles: [monitoring]
+    ports: ["127.0.0.1:3001:3000"]
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on: [prometheus]
+volumes:
+  postgres-data:
+  object-storage-data:
+  caddy-data:
+  caddy-config:
+  prometheus-data:
+  grafana-data:

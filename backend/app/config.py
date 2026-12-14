@@ -1,0 +1,43 @@
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    app_name: str = "SYSGEC API"
+    app_env: str = "development"
+    database_url: str = "sqlite+aiosqlite:///./sysgec.db"
+    oidc_issuer_url: str = ""
+    oidc_jwks_url: str = ""
+    oidc_audience: str = "sysgec-api"
+    oidc_required: bool = True
+    frontend_origin: str = "http://localhost:3000"
+    log_level: str = "INFO"
+    storage_endpoint_url: str | None = None
+    storage_bucket: str = "sysgec-documents"
+    storage_region: str = "us-east-1"
+    storage_access_key: str | None = None
+    storage_secret_key: str | None = None
+    storage_presign_seconds: int = 300
+    max_upload_bytes: int = 10 * 1024 * 1024
+    clamav_enabled: bool = False
+    clamav_host: str = "antivirus"
+    clamav_port: int = 3310
+    redis_url: str = "redis://redis:6379/0"
+    celery_enabled: bool = False
+    ocr_languages: str = "fra+ara"
+    smtp_enabled: bool = False
+    smtp_host: str = "localhost"
+    smtp_port: int = 25
+    smtp_from: str = "sysgec@example.test"
+    allowed_hosts: str = "localhost,127.0.0.1,test"
+    cors_origins: str = ""
+    rate_limit_enabled: bool = False
+    rate_limit_per_minute: int = 120
+    metrics_enabled: bool = True
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

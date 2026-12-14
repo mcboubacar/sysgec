@@ -1,0 +1,8 @@
+# Stratégie de test
+
+Les phases 1 à 7 utilisent Pytest et une base SQLite isolée pour les tests API rapides ; les parcours couvrent le workflow entrant, le contrôle de concurrence, le cycle complet du courrier départ, le dépôt sécurisé, la recherche, l’archivage, les notifications, le tableau de bord et les exports CSV/XLSX. La phase 5 utilise un stockage mémoire pour tester le contrat S3 sans dépendre d’un service externe. La migration `0007_notifications` est validée sur PostgreSQL 16 local. La phase 7 ajoute les tests Playwright, les contrôles de démarrage, les scripts de sauvegarde/restauration, l’instrumentation et l’audit des dépendances.
+
+Dernière validation backend : `11 passed` avec Pytest, Ruff sans erreur, PostgreSQL 16 positionné sur `0007_notifications (head)` et `pip-audit` sans vulnérabilité connue. Le frontend passe `npm run lint`, `npm run typecheck`, `npm run build`, `npm audit --omit=dev` avec zéro vulnérabilité et un test Playwright Chromium. L’exercice réel de sauvegarde/restauration a restauré PostgreSQL et un objet RustFS sentinelle. Pytest signale 94 avertissements de dépréciation provenant de `pytest-asyncio`, sans échec fonctionnel.
+
+Validation d’intégration locale effectuée le 14 décembre 2026 : PostgreSQL, RustFS, Redis, ClamAV, Keycloak, backend, worker, scheduler, frontend, Prometheus et Grafana ont démarré ; `/health`, `/ready`, `/metrics`, la page frontend, Prometheus et Grafana ont répondu. Caddy a été validé via le port hôte alternatif `8088` (le port 80 était déjà occupé par un autre conteneur local). Le démarrage par défaut reste inchangé sur 80/443 et est configurable par `CADDY_HTTP_PORT`/`CADDY_HTTPS_PORT`.
+
