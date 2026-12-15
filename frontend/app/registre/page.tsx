@@ -1,8 +1,9 @@
 import { getIncoming } from "../../lib/api";
+import { getAccessToken } from "../../lib/session";
 import Link from "next/link";
 
 export default async function RegisterPage() {
-  const result = await getIncoming();
+  const result = await getIncoming(await getAccessToken());
   const accessMessage = result.state === "unauthenticated"
     ? { title: "Connectez-vous pour ouvrir le registre", description: "Le registre applique les rôles et le périmètre organisationnel de votre session." }
     : result.state === "error"
@@ -26,7 +27,7 @@ export default async function RegisterPage() {
           <span className="empty-icon" aria-hidden="true">⌁</span>
           <h2>{accessMessage?.title}</h2>
           <p>{accessMessage?.description}</p>
-          {result.state === "unauthenticated" && <a className="secondary-button" href="#connexion">Se connecter</a>}
+          {result.state === "unauthenticated" && <a className="secondary-button" href="/api/auth/login">Se connecter</a>}
         </section>
       ) : result.items.length === 0 ? (
         <section className="empty-state" aria-live="polite">

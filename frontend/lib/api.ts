@@ -17,7 +17,7 @@ export type IncomingResult =
 
 const API_URL = process.env.SYSGEC_INTERNAL_API_URL ?? "http://backend:8000";
 
-export async function getIncoming(token = process.env.SYSGEC_API_TOKEN): Promise<IncomingResult> {
+export async function getIncoming(token?: string): Promise<IncomingResult> {
   if (!token) return { state: "unauthenticated", items: [] };
   try {
     const response = await fetch(`${API_URL}/api/v1/incoming?offset=0&limit=50`, {

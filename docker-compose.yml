@@ -102,6 +102,10 @@ services:
     ports: ["3000:3000"]
     environment:
       SYSGEC_INTERNAL_API_URL: http://backend:8000
+      SYSGEC_OIDC_ISSUER: http://keycloak:8080/realms/sysgec
+      SYSGEC_OIDC_CLIENT_ID: sysgec-frontend
+      SYSGEC_OIDC_REDIRECT_URI: http://localhost:3000/api/auth/callback
+      SYSGEC_SESSION_SECRET: change-me-in-development-only-32-chars
     depends_on: [backend]
   caddy:
     image: caddy:2.9-alpine
