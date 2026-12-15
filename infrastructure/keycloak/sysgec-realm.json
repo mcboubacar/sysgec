@@ -1,0 +1,57 @@
+{
+  "realm": "sysgec",
+  "enabled": true,
+  "displayName": "SYSGEC Development Realm",
+  "sslRequired": "NONE",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "clients": [
+    {
+      "clientId": "sysgec-frontend",
+      "name": "SYSGEC frontend",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:3000/api/auth/callback"],
+      "webOrigins": ["http://localhost:3000"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "sysgec-api audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "sysgec-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "sysgec-api",
+      "name": "SYSGEC API audience",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "bearerOnly": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    }
+  ],
+  "roles": {
+    "realm": [
+      {"name": "MAIL_OFFICE", "description": "Registre et réception du courrier"},
+      {"name": "FUNCTIONAL_ADMIN", "description": "Administration fonctionnelle"},
+      {"name": "ROUTING_AUTHORITY", "description": "Orientation du courrier"},
+      {"name": "UNIT_MANAGER", "description": "Responsable d'entité"},
+      {"name": "CASE_OFFICER", "description": "Agent chargé de dossier"}
+    ]
+  }
+}
