@@ -100,6 +100,8 @@ services:
     command: sh -c "npm install && npm run dev"
     volumes: ["./frontend:/app"]
     ports: ["3000:3000"]
+    environment:
+      SYSGEC_INTERNAL_API_URL: http://backend:8000
     depends_on: [backend]
   caddy:
     image: caddy:2.9-alpine
