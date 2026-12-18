@@ -12,10 +12,14 @@ services:
     healthcheck: {test: ["CMD-SHELL", "pg_isready -U sysgec -d sysgec"], interval: 5s, timeout: 5s, retries: 10}
   keycloak:
     image: quay.io/keycloak/keycloak:26.0
-    command: start-dev --http-port=8080
+    command: start-dev --http-port=8080 --import-realm
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # Public browser URL and private Docker backchannel are intentionally separate.
+      KC_HOSTNAME: http://localhost:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    volumes: ["./infrastructure/keycloak:/opt/keycloak/data/import:ro"]
     ports: ["8080:8080"]
   object-storage:
     image: rustfs/rustfs:1.0.6-glibc
@@ -50,6 +54,9 @@ services:
     env_file: [.env]
     environment:
       DATABASE_URL: postgresql+psycopg://sysgec:sysgec@postgres:5432/sysgec
+      OIDC_ISSUER_URL: http://localhost:8080/realms/sysgec
+      OIDC_JWKS_URL: http://keycloak:8080/realms/sysgec/protocol/openid-connect/certs
+      OIDC_AUDIENCE: sysgec-api
       STORAGE_ENDPOINT_URL: http://object-storage:9000
       STORAGE_ACCESS_KEY: sysgec
       STORAGE_SECRET_KEY: sysgec-development-secret
@@ -100,6 +107,15 @@ services:
     command: sh -c "npm install && npm run dev"
     volumes: ["./frontend:/app"]
     ports: ["3000:3000"]
+    environment:
+      SYSGEC_INTERNAL_API_URL: http://backend:8000
+      SYSGEC_OIDC_ISSUER: http://localhost:8080/realms/sysgec
+      SYSGEC_OIDC_DISCOVERY_URL: http://keycloak:8080/realms/sysgec/.well-known/openid-configuration
+      SYSGEC_OIDC_INTERNAL_HOST: keycloak
+      SYSGEC_OIDC_CLIENT_ID: sysgec-frontend
+      SYSGEC_OIDC_REDIRECT_URI: http://localhost:3000/api/auth/callback
+      SYSGEC_OIDC_BROWSER_ORIGIN: http://localhost:8080
+      SYSGEC_SESSION_SECRET: change-me-in-development-only-32-chars
     depends_on: [backend]
   caddy:
     image: caddy:2.9-alpine

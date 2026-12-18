@@ -8,3 +8,5 @@ Les ports hôte Caddy sont configurables par `CADDY_HTTP_PORT` et `CADDY_HTTPS_P
 
 Le renommage vers SYSGEC aligne également les identifiants de base de données, bucket objet, audience OIDC, package et projet Compose sur `sysgec`. Pour une installation existante, sauvegarder puis migrer explicitement les volumes et les ressources persistantes avant de basculer ; une nouvelle installation peut utiliser directement `.env.example`.
 
+En développement, Keycloak charge automatiquement `infrastructure/keycloak/sysgec-realm.json`. Cette définition est un bootstrap local : pour l’institution, remplacer le realm, le client, les redirections, les origines et les utilisateurs par une configuration administrée hors dépôt. Le client doit conserver Authorization Code avec PKCE S256 et l’audience `sysgec-api` afin que le backend puisse valider les jetons.
+
