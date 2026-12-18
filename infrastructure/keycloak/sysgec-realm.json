@@ -16,17 +16,18 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "redirectUris": ["http://localhost:3000/api/auth/callback"],
-      "webOrigins": ["http://localhost:3000"],
       "attributes": {
+        "post.logout.redirect.uris": "http://localhost:3000/connexion",
         "pkce.code.challenge.method": "S256"
       },
+      "webOrigins": ["http://localhost:3000"],
       "protocolMappers": [
         {
           "name": "sysgec-api audience",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-audience-mapper",
           "config": {
-            "included.client.audience": "sysgec-api",
+            "included.custom.audience": "sysgec-api",
             "id.token.claim": "false",
             "access.token.claim": "true"
           }
@@ -51,7 +52,12 @@
       {"name": "FUNCTIONAL_ADMIN", "description": "Administration fonctionnelle"},
       {"name": "ROUTING_AUTHORITY", "description": "Orientation du courrier"},
       {"name": "UNIT_MANAGER", "description": "Responsable d'entité"},
-      {"name": "CASE_OFFICER", "description": "Agent chargé de dossier"}
+      {"name": "CASE_OFFICER", "description": "Agent chargé de dossier"},
+      {"name": "APPROVER", "description": "Approbateur"},
+      {"name": "SIGNATORY", "description": "Signataire"},
+      {"name": "ARCHIVE_READER", "description": "Lecteur des archives"},
+      {"name": "AUDITOR", "description": "Auditeur"},
+      {"name": "SYSTEM_ADMIN", "description": "Administrateur technique"}
     ]
   }
 }

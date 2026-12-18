@@ -28,16 +28,19 @@ export async function unseal<T extends Record<string, unknown>>(value: string) {
   return payload;
 }
 
-export async function getAccessToken() {
+async function getSessionValue(name: "accessToken" | "idToken") {
   const value = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!value) return undefined;
   try {
-    const payload = await unseal<{ accessToken?: string }>(value);
-    return typeof payload.accessToken === "string" ? payload.accessToken : undefined;
+    const payload = await unseal<{ accessToken?: string; idToken?: string }>(value);
+    return typeof payload[name] === "string" ? payload[name] : undefined;
   } catch {
     return undefined;
   }
 }
+
+export const getAccessToken = () => getSessionValue("accessToken");
+export const getIdToken = () => getSessionValue("idToken");
 
 export async function getTransaction() {
   const value = (await cookies()).get(TRANSACTION_COOKIE)?.value;

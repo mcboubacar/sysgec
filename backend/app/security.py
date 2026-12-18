@@ -1,3 +1,4 @@
+import logging
 from functools import lru_cache
 
 import jwt
@@ -5,9 +6,11 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import Settings, get_settings
+from app.models import RoleCode
 from app.schemas import UserContext
 
 bearer = HTTPBearer(auto_error=False)
+logger = logging.getLogger(__name__)
 
 
 @lru_cache
@@ -34,11 +37,14 @@ async def current_user(
             options={"require": ["sub", "iss", "aud"]},
         )
         realm_access = claims.get("realm_access", {})
+        raw_roles = claims.get("roles", []) or realm_access.get("roles", [])
+        roles = [role for role in raw_roles if role in {item.value for item in RoleCode}]
         return UserContext(
             subject=claims["sub"],
             email=claims.get("email"),
             display_name=claims.get("name") or claims.get("preferred_username"),
-            roles=claims.get("roles", []) or realm_access.get("roles", []),
+            roles=roles,
         )
     except (jwt.PyJWTError, KeyError, ValueError) as exc:
+        logger.warning("OIDC token validation failed: %s", type(exc).__name__)
         raise HTTPException(status_code=401, detail="Jeton OIDC invalide") from exc

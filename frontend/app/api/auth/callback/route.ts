@@ -20,7 +20,9 @@ export async function GET(request: Request) {
     });
     if (!tokens.access_token) return NextResponse.json({ detail: "Jeton d’accès absent." }, { status: 502 });
     const response = NextResponse.redirect(new URL(transaction.returnTo, oidcRedirectUri));
-    response.cookies.set(sessionCookieName, await seal({ accessToken: tokens.access_token }, 3600), {
+    const session = { accessToken: tokens.access_token } as Record<string, string>;
+    if (typeof tokens.id_token === "string") session.idToken = tokens.id_token;
+    response.cookies.set(sessionCookieName, await seal(session, 3600), {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
