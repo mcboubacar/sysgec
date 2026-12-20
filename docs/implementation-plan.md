@@ -82,3 +82,11 @@ Les contrôles automatisés de cloisonnement, quarantaine, signature binaire, re
 
 Chaque phase doit inclure migration, tests pertinents, documentation et rapport vérifiable avant validation de la suivante.
 
+## Mise à jour métier — organisation et workflows
+
+- migration `0008_business_workflows` : niveaux 1 à 5, rattachement et fonction des utilisateurs, nature des affectations, traçabilité du scan et de l’archivage ;
+- ventilation limitée au périmètre hiérarchique de la structure de ventilation ;
+- route explicite `/api/v1/incoming/{id}/scan-archive` avant la mise à disposition pour ventilation ;
+- validation finale du courrier sortant (enregistrement officiel, après l’approbation administrative déjà validée) bloquée tant que la version signée n’est pas verrouillée, scannée et archivée ;
+- jeu de démonstration complet dans `scripts/seed-workflow-demo.sql`.
+

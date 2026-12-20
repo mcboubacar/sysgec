@@ -83,10 +83,15 @@ class ClamAVScanner:
                 for chunk in _chunks(content, 1024 * 1024):
                     connection.sendall(len(chunk).to_bytes(4, "big") + chunk)
                 connection.sendall((0).to_bytes(4, "big"))
-                response = connection.recv(4096).decode("utf-8", errors="replace")
+                response = bytearray()
+                while len(response) < 4096 and b"\0" not in response:
+                    chunk = connection.recv(4096 - len(response))
+                    if not chunk:
+                        break
+                    response.extend(chunk)
         except OSError as exc:
             return False, f"ClamAV indisponible: {exc.__class__.__name__}"
-        if response.endswith("OK\n") or response.endswith("OK"):
+        if response == b"stream: OK\0":
             return True, None
         return False, "Fichier détecté comme suspect par ClamAV"
 

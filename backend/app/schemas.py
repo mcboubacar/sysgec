@@ -30,6 +30,8 @@ class MeResponse(BaseModel):
     subject: str
     email: str
     display_name: str
+    organizational_unit_id: uuid.UUID
+    job_function: str
     roles: list[RoleCode]
     unit_ids: list[uuid.UUID]
 
@@ -44,6 +46,7 @@ class OrganizationalUnitResponse(OrganizationalUnitCreate):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
     is_active: bool
+    level: int
 
 
 class ContactInput(BaseModel):
@@ -91,6 +94,10 @@ class IncomingResponse(BaseModel):
     due_at: datetime | None
     closure_reason: str | None
     row_version: int
+    scanned_at: datetime | None = None
+    scan_archived_at: datetime | None = None
+    scan_document_id: uuid.UUID | None = None
+    linked_reply_numbers: list[str] = Field(default_factory=list)
     sender: PartyResponse
     recipients: list[PartyResponse]
 
@@ -103,12 +110,18 @@ class AssignCommand(TransitionCommand):
     organizational_unit_id: uuid.UUID
     assigned_user_id: uuid.UUID | None = None
     due_at: datetime | None = None
+    purpose: str = Field(default="ACTION", pattern="^(INFORMATION|ACTION)$")
 
 
 class CopyAssignmentCommand(BaseModel):
     organizational_unit_id: uuid.UUID
     assigned_user_id: uuid.UUID | None = None
     due_at: datetime | None = None
+    purpose: str = Field(default="INFORMATION", pattern="^(INFORMATION|ACTION)$")
+
+
+class IncomingScanArchiveCommand(BaseModel):
+    document_id: uuid.UUID
 
 
 class InstructionCreate(BaseModel):
@@ -131,6 +144,10 @@ class CloseWithoutReplyCommand(TransitionCommand):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class ReplyNumberCommand(TransitionCommand):
+    official_number: str = Field(min_length=1, max_length=100)
+
+
 class OutgoingCreate(BaseModel):
     subject: str = Field(min_length=1, max_length=500)
     summary: str | None = Field(default=None, max_length=10000)
@@ -143,6 +160,8 @@ class OutgoingCreate(BaseModel):
 
 
 class OutgoingResponse(BaseModel):
+    archive_status: str
+    content_text: str | None = None
     id: uuid.UUID
     type: CorrespondenceType
     reference: str
@@ -207,6 +226,22 @@ class ArchiveResponse(BaseModel):
     reopened_reason: str | None
 
 
+class ArchivedLink(BaseModel):
+    correspondence_id: uuid.UUID
+    reference: str
+    label: str
+
+
+class ArchiveListItem(ArchiveResponse):
+    reference: str
+    subject: str
+    summary: str | None
+    status: IncomingStatus
+    final_document_id: uuid.UUID | None
+    can_add_final_scan: bool
+    links: list[ArchivedLink] = Field(default_factory=list)
+
+
 class NotificationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
@@ -246,7 +281,7 @@ class DashboardSummary(BaseModel):
 
 
 class SignOutgoing(TransitionCommand):
-    signed_document_reference: str = Field(min_length=1, max_length=500)
+    document_id: uuid.UUID
     mime_type: str = Field(default="application/pdf", max_length=100)
 
 

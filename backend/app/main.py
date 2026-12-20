@@ -25,9 +25,11 @@ from app.models import (
     ArchiveRecord,
     Assignment,
     AssignmentKind,
+    AssignmentPurpose,
     AssignmentStatus,
     AuditLog,
     Base,
+    ConfidentialityLevel,
     Contact,
     ContributionRequest,
     ContributionStatus,
@@ -48,6 +50,7 @@ from app.models import (
     OcrStatus,
     OrganizationalUnit,
     OutgoingDetails,
+    OutgoingOrigin,
     RoleCode,
     Signature,
     SignatureMode,
@@ -62,6 +65,8 @@ from app.notification_services import (
 from app.observability import metrics_payload
 from app.schemas import (
     ArchiveCommand,
+    ArchivedLink,
+    ArchiveListItem,
     ArchiveResponse,
     AssignCommand,
     CloseWithoutReplyCommand,
@@ -74,6 +79,7 @@ from app.schemas import (
     DocumentResponse,
     IncomingCreate,
     IncomingResponse,
+    IncomingScanArchiveCommand,
     InstructionCreate,
     MeResponse,
     NotificationResponse,
@@ -84,6 +90,7 @@ from app.schemas import (
     OutgoingTransition,
     OutgoingVersionCreate,
     ReopenCommand,
+    ReplyNumberCommand,
     SearchResult,
     SignOutgoing,
     TransitionCommand,
@@ -182,6 +189,8 @@ async def me(
         subject=db_user.oidc_subject,
         email=db_user.email,
         display_name=db_user.display_name,
+        organizational_unit_id=db_user.organizational_unit_id,
+        job_function=db_user.job_function,
         roles=user.roles,
         unit_ids=user.unit_ids,
     )
@@ -207,9 +216,19 @@ async def create_unit(
     user: UserContext = Depends(require_role(RoleCode.FUNCTIONAL_ADMIN)),
     session: AsyncSession = Depends(get_session),
 ):
-    if payload.parent_id and not await session.get(OrganizationalUnit, payload.parent_id):
-        raise HTTPException(status_code=400, detail="Entité parente introuvable")
-    unit = OrganizationalUnit(name=payload.name, code=payload.code, parent_id=payload.parent_id)
+    parent = None
+    if payload.parent_id:
+        parent = await session.get(OrganizationalUnit, payload.parent_id)
+        if not parent or not parent.is_active:
+            raise HTTPException(status_code=400, detail="Entité parente introuvable ou inactive")
+        if parent.level >= 5:
+            raise HTTPException(status_code=400, detail="La hiérarchie est limitée à cinq niveaux")
+    unit = OrganizationalUnit(
+        name=payload.name,
+        code=payload.code,
+        parent_id=payload.parent_id,
+        level=(parent.level + 1 if parent else 1),
+    )
     session.add(unit)
     await session.flush()
     await audit(session, None, "ORGANIZATIONAL_UNIT_CREATED", "organizational_unit", str(unit.id))
@@ -307,6 +326,9 @@ async def _incoming_response(
         due_at=correspondence.due_at,
         closure_reason=correspondence.closure_reason,
         row_version=correspondence.row_version,
+        scanned_at=details.scanned_at,
+        scan_archived_at=details.scan_archived_at,
+        scan_document_id=details.scan_document_id,
         sender=_party_payload(sender, "SENDER"),
         recipients=[
             _party_payload(contact, party.role)
@@ -414,6 +436,26 @@ async def list_incoming(
     return result
 
 
+def _registered_replies(user: UserContext):
+    return (
+        select(OutgoingDetails)
+        .join(Correspondence, Correspondence.id == OutgoingDetails.correspondence_id)
+        .where(
+            Correspondence.type == CorrespondenceType.OUTGOING,
+            Correspondence.status.in_(
+                [IncomingStatus.REGISTERED, IncomingStatus.DISPATCHED, IncomingStatus.CLOSED]
+            ),
+            Correspondence.confidentiality == ConfidentialityLevel.NORMAL,
+            or_(
+                Correspondence.responsible_unit_id.is_(None),
+                Correspondence.responsible_unit_id.in_(user.unit_ids),
+            ),
+            OutgoingDetails.origin == OutgoingOrigin.REPLY,
+            OutgoingDetails.official_number.is_not(None),
+        )
+    )
+
+
 @app.get(
     "/api/v1/correspondences/{correspondence_id}",
     response_model=IncomingResponse,
@@ -429,6 +471,21 @@ async def get_correspondence(
         raise HTTPException(status_code=404, detail="Courrier introuvable")
     _ensure_business_reader(user, correspondence)
     result = await _incoming_response(session, correspondence)
+    replies = await session.scalars(
+        _registered_replies(user)
+        .join(
+            CorrespondenceLink,
+            CorrespondenceLink.source_id == OutgoingDetails.correspondence_id,
+        )
+        .where(
+            CorrespondenceLink.target_id == correspondence.id,
+            CorrespondenceLink.relation == "REPLY_TO",
+        )
+        .order_by(OutgoingDetails.official_number)
+    )
+    result.linked_reply_numbers = [
+        reply.official_number for reply in replies if reply.official_number is not None
+    ]
     await audit(session, None, "INCOMING_READ", "correspondence", str(correspondence.id))
     await session.commit()
     return result
@@ -472,6 +529,33 @@ async def _locked_incoming(session: AsyncSession, correspondence_id: uuid.UUID) 
     if not correspondence:
         raise HTTPException(status_code=404, detail="Courrier arrivé introuvable")
     return correspondence
+
+
+async def _is_descendant_or_same(
+    session: AsyncSession, candidate_id: uuid.UUID, ancestor_ids: list[uuid.UUID]
+) -> bool:
+    current = await session.get(OrganizationalUnit, candidate_id)
+    visited: set[uuid.UUID] = set()
+    while current and current.id not in visited:
+        if current.id in ancestor_ids:
+            return True
+        visited.add(current.id)
+        current = (
+            await session.get(OrganizationalUnit, current.parent_id) if current.parent_id else None
+        )
+    return False
+
+
+async def _ensure_routing_target(
+    session: AsyncSession, user: UserContext, target: OrganizationalUnit
+) -> None:
+    if not user.unit_ids or RoleCode.FUNCTIONAL_ADMIN in user.roles:
+        return
+    if not await _is_descendant_or_same(session, target.id, user.unit_ids):
+        raise HTTPException(
+            status_code=403,
+            detail="Le courrier ne peut être orienté que vers une entité rattachée au périmètre",
+        )
 
 
 def _check_version(correspondence: Correspondence, expected: int) -> None:
@@ -530,6 +614,14 @@ async def submit_routing(
     correspondence = await _locked_incoming(session, correspondence_id)
     _check_version(correspondence, payload.expected_row_version)
     _check_status(correspondence, IncomingStatus.REGISTERED)
+    details = await session.scalar(
+        select(IncomingDetails).where(IncomingDetails.correspondence_id == correspondence.id)
+    )
+    if not details or not details.scan_archived_at or not details.scan_document_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Le scan du courrier doit être déposé et archivé avant la ventilation",
+        )
     actor = await _actor(session, user)
     await _transition(
         session, correspondence, actor, IncomingStatus.PENDING_ROUTING, "SUBMITTED_FOR_ROUTING"
@@ -556,6 +648,14 @@ async def assign_incoming(
     unit = await session.get(OrganizationalUnit, payload.organizational_unit_id)
     if not unit or not unit.is_active:
         raise HTTPException(status_code=400, detail="Entité responsable introuvable ou inactive")
+    await _ensure_routing_target(session, user, unit)
+    if payload.assigned_user_id:
+        assigned_user = await session.get(User, payload.assigned_user_id)
+        if not assigned_user or assigned_user.organizational_unit_id != unit.id:
+            raise HTTPException(
+                status_code=400,
+                detail="L’utilisateur affecté doit appartenir à l’entité responsable",
+            )
     actor = await _actor(session, user)
     active = await session.scalars(
         select(Assignment).where(
@@ -576,6 +676,7 @@ async def assign_incoming(
             organizational_unit_id=unit.id,
             assigned_user_id=payload.assigned_user_id,
             kind=AssignmentKind.RESPONSIBLE,
+            purpose=AssignmentPurpose(payload.purpose),
             due_at=payload.due_at,
             created_by=actor.id,
         )
@@ -625,12 +726,21 @@ async def assign_copy(
     unit = await session.get(OrganizationalUnit, payload.organizational_unit_id)
     if not unit or not unit.is_active:
         raise HTTPException(status_code=400, detail="Entité destinataire introuvable ou inactive")
+    await _ensure_routing_target(session, user, unit)
+    if payload.assigned_user_id:
+        assigned_user = await session.get(User, payload.assigned_user_id)
+        if not assigned_user or assigned_user.organizational_unit_id != unit.id:
+            raise HTTPException(
+                status_code=400,
+                detail="L’utilisateur destinataire doit appartenir à l’entité destinataire",
+            )
     actor = await _actor(session, user)
     assignment = Assignment(
         correspondence_id=correspondence.id,
         organizational_unit_id=unit.id,
         assigned_user_id=payload.assigned_user_id,
         kind=AssignmentKind.COPY,
+        purpose=AssignmentPurpose(payload.purpose),
         due_at=payload.due_at,
         created_by=actor.id,
     )
@@ -863,6 +973,101 @@ async def prepare_reply(
     return await _incoming_response(session, correspondence)
 
 
+def _ensure_reply_handler(user: UserContext, correspondence: Correspondence) -> None:
+    if correspondence.responsible_unit_id not in user.unit_ids or not any(
+        role in {RoleCode.UNIT_MANAGER, RoleCode.CASE_OFFICER} for role in user.roles
+    ):
+        raise HTTPException(status_code=403, detail="Habilitation insuffisante")
+
+
+@app.post(
+    "/api/v1/correspondences/{correspondence_id}/attach-reply",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["workflow"],
+)
+async def attach_reply(
+    correspondence_id: uuid.UUID,
+    payload: ReplyNumberCommand,
+    user: UserContext = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    correspondence = await _locked_incoming(session, correspondence_id)
+    _ensure_reply_handler(user, correspondence)
+    _check_status(correspondence, IncomingStatus.PENDING_REPLY)
+    outgoing = await session.scalar(
+        _registered_replies(user).where(
+            OutgoingDetails.official_number == payload.official_number.strip().upper()
+        )
+    )
+    if outgoing is None:
+        raise HTTPException(status_code=404, detail="Réponse enregistrée introuvable")
+    existing = await session.scalar(
+        select(CorrespondenceLink.id).where(
+            CorrespondenceLink.source_id == outgoing.correspondence_id,
+            CorrespondenceLink.target_id == correspondence.id,
+            CorrespondenceLink.relation == "REPLY_TO",
+        )
+    )
+    if existing is not None:
+        return
+    _check_version(correspondence, payload.expected_row_version)
+    actor = await _actor(session, user)
+    session.add(
+        CorrespondenceLink(
+            source_id=outgoing.correspondence_id,
+            target_id=correspondence.id,
+            relation="REPLY_TO",
+            created_by=actor.id,
+        )
+    )
+    await _transition(session, correspondence, actor, IncomingStatus.PENDING_REPLY, "REPLY_LINKED")
+    await session.commit()
+
+
+@app.post(
+    "/api/v1/correspondences/{correspondence_id}/close-with-reply",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["workflow"],
+)
+async def close_with_reply(
+    correspondence_id: uuid.UUID,
+    payload: ReplyNumberCommand,
+    user: UserContext = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    correspondence = await _locked_incoming(session, correspondence_id)
+    _ensure_reply_handler(user, correspondence)
+    _check_version(correspondence, payload.expected_row_version)
+    _check_status(correspondence, IncomingStatus.PENDING_REPLY)
+    link_id = await session.scalar(
+        _registered_replies(user)
+        .with_only_columns(CorrespondenceLink.id)
+        .join(
+            CorrespondenceLink,
+            CorrespondenceLink.source_id == OutgoingDetails.correspondence_id,
+        )
+        .join(Dispatch, Dispatch.correspondence_id == OutgoingDetails.correspondence_id)
+        .where(
+            CorrespondenceLink.target_id == correspondence.id,
+            CorrespondenceLink.relation == "REPLY_TO",
+            OutgoingDetails.official_number == payload.official_number.strip().upper(),
+            Correspondence.status.in_([IncomingStatus.DISPATCHED, IncomingStatus.CLOSED]),
+            Dispatch.dispatched_at <= datetime.now(UTC),
+            func.length(func.trim(Dispatch.proof_reference)) > 0,
+        )
+        .limit(1)
+    )
+    if link_id is None:
+        raise HTTPException(status_code=409, detail="La réponse rattachée doit être expédiée")
+    actor = await _actor(session, user)
+    correspondence.closed_at = datetime.now(UTC)
+    await _transition(
+        session, correspondence, actor, IncomingStatus.CLOSED_WITH_REPLY, "CLOSED_WITH_REPLY"
+    )
+    await audit(session, actor.id, "CLOSING_REPLY_USED", "correspondence_link", str(link_id))
+    await session.commit()
+
+
 @app.post(
     "/api/v1/correspondences/{correspondence_id}/close-without-reply",
     response_model=IncomingResponse,
@@ -930,6 +1135,8 @@ async def _outgoing_response(
     if not details or not version:
         raise HTTPException(status_code=500, detail="Courrier départ incohérent")
     return OutgoingResponse(
+        content_text=version.content_text,
+        archive_status=correspondence.archive_status,
         id=correspondence.id,
         type=correspondence.type,
         reference=correspondence.reference,
@@ -1091,24 +1298,13 @@ def _ensure_document_access(user: UserContext, correspondence: Correspondence) -
         _ensure_outgoing_reader(user)
 
 
-@app.post(
-    "/api/v1/correspondences/{correspondence_id}/documents",
-    response_model=DocumentResponse,
-    status_code=status.HTTP_201_CREATED,
-    tags=["documents"],
-)
-async def upload_document(
-    correspondence_id: uuid.UUID,
-    file: UploadFile = File(...),
-    user: UserContext = Depends(current_user),
-    session: AsyncSession = Depends(get_session),
-    storage=Depends(get_storage),
-):
-    correspondence = await session.get(Correspondence, correspondence_id)
-    if not correspondence:
-        raise HTTPException(status_code=404, detail="Courrier introuvable")
-    _ensure_document_access(user, correspondence)
-    actor = await _actor(session, user)
+async def _store_uploaded_document(
+    session: AsyncSession,
+    correspondence: Correspondence,
+    actor: User,
+    file: UploadFile,
+    storage,
+) -> Document:
     settings = get_settings()
     content = await file.read(settings.max_upload_bytes + 1)
     filename = file.filename or "document"
@@ -1148,9 +1344,11 @@ async def upload_document(
     )
     session.add(document)
     await audit(session, actor.id, "DOCUMENT_UPLOADED", "document", str(document.id))
-    await session.commit()
-    await session.refresh(document)
-    if clean and document.ocr_status == OcrStatus.QUEUED and settings.celery_enabled:
+    return document
+
+
+async def _queue_document_ocr(session: AsyncSession, document: Document) -> None:
+    if document.ocr_status == OcrStatus.QUEUED and get_settings().celery_enabled:
         try:
             from app.worker import process_document_ocr
 
@@ -1158,7 +1356,73 @@ async def upload_document(
         except Exception:
             document.failure_reason = "Publication de la tâche OCR échouée"
             await session.commit()
+
+
+@app.post(
+    "/api/v1/correspondences/{correspondence_id}/documents",
+    response_model=DocumentResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["documents"],
+)
+async def upload_document(
+    correspondence_id: uuid.UUID,
+    file: UploadFile = File(...),
+    user: UserContext = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+    storage=Depends(get_storage),
+):
+    correspondence = await session.get(Correspondence, correspondence_id)
+    if not correspondence:
+        raise HTTPException(status_code=404, detail="Courrier introuvable")
+    _ensure_document_access(user, correspondence)
+    actor = await _actor(session, user)
+    document = await _store_uploaded_document(session, correspondence, actor, file, storage)
+    await session.commit()
+    await session.refresh(document)
+    await _queue_document_ocr(session, document)
     return document
+
+
+@app.post(
+    "/api/v1/incoming/{correspondence_id}/scan-archive",
+    response_model=IncomingResponse,
+    tags=["incoming"],
+)
+async def archive_incoming_scan(
+    correspondence_id: uuid.UUID,
+    payload: IncomingScanArchiveCommand,
+    user: UserContext = Depends(require_role(RoleCode.MAIL_OFFICE)),
+    session: AsyncSession = Depends(get_session),
+):
+    correspondence = await _locked_incoming(session, correspondence_id)
+    document = await session.get(Document, payload.document_id)
+    if not document or document.correspondence_id != correspondence.id:
+        raise HTTPException(status_code=404, detail="Document du courrier introuvable")
+    if document.security_status != DocumentSecurityStatus.CLEAN:
+        raise HTTPException(
+            status_code=409,
+            detail="Le document n’est pas validé par l’analyse antivirus",
+        )
+    actor = await _actor(session, user)
+    details = await session.scalar(
+        select(IncomingDetails).where(IncomingDetails.correspondence_id == correspondence.id)
+    )
+    if not details:
+        raise HTTPException(status_code=500, detail="Détails du courrier arrivé absents")
+    now = datetime.now(UTC)
+    details.scan_document_id = document.id
+    details.scanned_at = now
+    details.scan_archived_at = now
+    await audit(
+        session,
+        actor.id,
+        "INCOMING_SCAN_ARCHIVED",
+        "correspondence",
+        str(correspondence.id),
+    )
+    await session.commit()
+    await session.refresh(correspondence)
+    return await _incoming_response(session, correspondence)
 
 
 @app.post(
@@ -1287,15 +1551,33 @@ async def archive_correspondence(
 ):
     if not any(role in {RoleCode.MAIL_OFFICE, RoleCode.ROUTING_AUTHORITY} for role in user.roles):
         raise HTTPException(status_code=403, detail="Habilitation d’archivage insuffisante")
-    correspondence = await session.get(Correspondence, correspondence_id)
+    correspondence = await session.scalar(
+        select(Correspondence).where(Correspondence.id == correspondence_id).with_for_update()
+    )
     if not correspondence:
         raise HTTPException(status_code=404, detail="Courrier introuvable")
-    if correspondence.status not in {IncomingStatus.CLOSED, IncomingStatus.CLOSED_WITHOUT_REPLY}:
+    if correspondence.status not in {
+        IncomingStatus.CLOSED,
+        IncomingStatus.CLOSED_WITHOUT_REPLY,
+        IncomingStatus.CLOSED_WITH_REPLY,
+    }:
         raise HTTPException(status_code=409, detail="Le courrier doit être clôturé avant archivage")
     if correspondence.archive_status == "ARCHIVED":
         raise HTTPException(status_code=409, detail="Courrier déjà archivé")
-    if payload.final_document_id:
-        document = await session.get(Document, payload.final_document_id)
+    final_document_id = payload.final_document_id
+    if final_document_id is None and correspondence.type == CorrespondenceType.OUTGOING:
+        final_document_id = await session.scalar(
+            select(DocumentVersion.document_id)
+            .where(
+                DocumentVersion.correspondence_id == correspondence.id,
+                DocumentVersion.kind == DocumentVersionKind.SIGNED,
+                DocumentVersion.is_locked.is_(True),
+            )
+            .order_by(DocumentVersion.version_number.desc())
+            .limit(1)
+        )
+    if final_document_id:
+        document = await session.get(Document, final_document_id)
         if not document or document.correspondence_id != correspondence.id:
             raise HTTPException(status_code=400, detail="Document final invalide")
         if document.security_status != DocumentSecurityStatus.CLEAN:
@@ -1318,7 +1600,7 @@ async def archive_correspondence(
         correspondence_id=correspondence.id,
         retention_rule=payload.retention_rule,
         physical_location=payload.physical_location,
-        final_document_id=payload.final_document_id,
+        final_document_id=final_document_id,
         created_by=actor.id,
     )
     session.add(record)
@@ -1334,21 +1616,138 @@ async def archive_correspondence(
     return record
 
 
-@app.get("/api/v1/archive", response_model=list[ArchiveResponse], tags=["archive"])
+def _readable_archives(user: UserContext):
+    query = select(ArchiveRecord, Correspondence).join(Correspondence)
+    if any(role in {RoleCode.MAIL_OFFICE, RoleCode.ROUTING_AUTHORITY} for role in user.roles):
+        return query
+    if RoleCode.ARCHIVE_READER not in user.roles:
+        raise HTTPException(status_code=403, detail="Habilitation d’archives insuffisante")
+    return query.where(
+        Correspondence.responsible_unit_id.in_(user.unit_ids),
+        Correspondence.confidentiality == ConfidentialityLevel.NORMAL,
+    )
+
+
+@app.get("/api/v1/archive", response_model=list[ArchiveListItem], tags=["archive"])
 async def list_archive(
     user: UserContext = Depends(current_user), session: AsyncSession = Depends(get_session)
 ):
-    if RoleCode.ARCHIVE_READER not in user.roles and not any(
-        role in {RoleCode.MAIL_OFFICE, RoleCode.ROUTING_AUTHORITY} for role in user.roles
-    ):
-        raise HTTPException(status_code=403, detail="Habilitation d’archives insuffisante")
-    query = select(ArchiveRecord).join(Correspondence).order_by(ArchiveRecord.archived_at.desc())
-    if user.unit_ids and RoleCode.ARCHIVE_READER in user.roles:
-        query = query.where(Correspondence.responsible_unit_id.in_(user.unit_ids))
-    records = list((await session.scalars(query)).all())
+    rows = await session.execute(
+        _readable_archives(user).order_by(ArchiveRecord.archived_at.desc())
+    )
+    items = {
+        record.correspondence_id: ArchiveListItem(
+            **ArchiveResponse.model_validate(record).model_dump(),
+            reference=correspondence.reference,
+            subject=correspondence.subject,
+            summary=correspondence.summary,
+            status=correspondence.status,
+            final_document_id=record.final_document_id,
+            can_add_final_scan=(
+                RoleCode.MAIL_OFFICE in user.roles
+                and correspondence.type == CorrespondenceType.INCOMING
+                and correspondence.archive_status == "ARCHIVED"
+                and record.final_document_id is None
+            ),
+        )
+        for record, correspondence in rows
+    }
+    if items:
+        links = await session.scalars(
+            select(CorrespondenceLink)
+            .where(
+                CorrespondenceLink.source_id.in_(items),
+                CorrespondenceLink.target_id.in_(items),
+                CorrespondenceLink.relation == "REPLY_TO",
+            )
+            .order_by(CorrespondenceLink.created_at, CorrespondenceLink.id)
+        )
+        for link in links:
+            outgoing, incoming = items[link.source_id], items[link.target_id]
+            incoming.links.append(
+                ArchivedLink(
+                    correspondence_id=outgoing.correspondence_id,
+                    reference=outgoing.reference,
+                    label="Réponse",
+                )
+            )
+            outgoing.links.append(
+                ArchivedLink(
+                    correspondence_id=incoming.correspondence_id,
+                    reference=incoming.reference,
+                    label="Courrier initial",
+                )
+            )
     await audit(session, None, "ARCHIVE_LISTED", "archive")
     await session.commit()
-    return records
+    return list(items.values())
+
+
+@app.post(
+    "/api/v1/archive/{correspondence_id}/document",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["archive"],
+)
+async def add_archived_scan(
+    correspondence_id: uuid.UUID,
+    file: UploadFile = File(...),
+    user: UserContext = Depends(require_role(RoleCode.MAIL_OFFICE)),
+    session: AsyncSession = Depends(get_session),
+    storage=Depends(get_storage),
+) -> None:
+    correspondence = await _locked_incoming(session, correspondence_id)
+    record = await session.scalar(
+        select(ArchiveRecord)
+        .where(ArchiveRecord.correspondence_id == correspondence.id)
+        .with_for_update()
+    )
+    if not record or correspondence.archive_status != "ARCHIVED":
+        raise HTTPException(status_code=409, detail="Le courrier entrant doit être archivé")
+    if record.final_document_id is not None:
+        raise HTTPException(status_code=409, detail="Un document final est déjà conservé")
+    if file.content_type != "application/pdf":
+        raise HTTPException(status_code=415, detail="Sélectionnez un PDF")
+    actor = await _actor(session, user)
+    document = await _store_uploaded_document(session, correspondence, actor, file, storage)
+    if document.security_status != DocumentSecurityStatus.CLEAN:
+        await session.commit()
+        raise HTTPException(status_code=423, detail="Le scan est en quarantaine")
+    await session.flush()
+    record.final_document_id = document.id
+    await audit(session, actor.id, "ARCHIVE_SCAN_ADDED", "document", str(document.id))
+    await session.commit()
+    await _queue_document_ocr(session, document)
+
+
+@app.get("/api/v1/archive/{correspondence_id}/document", tags=["archive"])
+async def download_archived_document(
+    correspondence_id: uuid.UUID,
+    user: UserContext = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+    storage=Depends(get_storage),
+):
+    record = await session.scalar(
+        _readable_archives(user).where(ArchiveRecord.correspondence_id == correspondence_id)
+    )
+    if not record or not record.final_document_id:
+        raise HTTPException(status_code=404, detail="Document final indisponible")
+    document = await session.get(Document, record.final_document_id)
+    if not document or document.correspondence_id != correspondence_id:
+        raise HTTPException(status_code=404, detail="Document final indisponible")
+    if document.security_status != DocumentSecurityStatus.CLEAN:
+        raise HTTPException(status_code=423, detail="Document final non validé")
+    try:
+        content = storage.get(document.storage_key)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Document final inaccessible") from exc
+    actor = await _actor(session, user)
+    await audit(session, actor.id, "ARCHIVE_DOCUMENT_READ", "document", str(document.id))
+    await session.commit()
+    return Response(
+        content=content,
+        media_type=document.mime_type,
+        headers={"Content-Disposition": "attachment", "Cache-Control": "private, no-store"},
+    )
 
 
 @app.post(
@@ -1609,14 +2008,25 @@ async def sign_outgoing(
     _check_status(correspondence, IncomingStatus.PENDING_SIGNATURE)
     actor = await _actor(session, user)
     previous = await _outgoing_version(session, correspondence.id)
+    document = await session.get(Document, payload.document_id)
+    if (
+        not document
+        or document.correspondence_id != correspondence.id
+        or document.security_status != DocumentSecurityStatus.CLEAN
+        or document.mime_type != "application/pdf"
+    ):
+        raise HTTPException(status_code=409, detail="Déposez le PDF signé de ce courrier")
     signed = DocumentVersion(
+        document_id=document.id,
         correspondence_id=correspondence.id,
         version_number=previous.version_number + 1,
         kind=DocumentVersionKind.SIGNED,
         content_text=previous.content_text,
-        storage_key=payload.signed_document_reference,
-        mime_type=payload.mime_type,
+        storage_key=document.storage_key,
+        mime_type=document.mime_type,
         is_locked=True,
+        scanned_at=datetime.now(UTC),
+        archived_at=datetime.now(UTC),
         created_by=actor.id,
     )
     session.add(signed)
@@ -1627,7 +2037,7 @@ async def sign_outgoing(
             document_version_id=signed.id,
             signer_user_id=actor.id,
             mode=SignatureMode.MANUSCRIPT_DEPOSIT,
-            signed_document_reference=payload.signed_document_reference,
+            signed_document_reference=document.storage_key,
         )
     )
     await _outgoing_transition(
@@ -1673,6 +2083,17 @@ async def register_outgoing(
     )
     if not details:
         raise HTTPException(status_code=500, detail="Détails du courrier départ absents")
+    signed_version = await _outgoing_version(session, correspondence.id)
+    if (
+        signed_version.kind != DocumentVersionKind.SIGNED
+        or not signed_version.is_locked
+        or not signed_version.scanned_at
+        or not signed_version.archived_at
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="La validation nécessite le scan et l’archivage du document signé",
+        )
     details.official_number = await _next_official_number(session)
     correspondence.reference = details.official_number
     await _outgoing_transition(

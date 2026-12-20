@@ -100,6 +100,11 @@ class AssignmentKind(enum.StrEnum):
     CONTRIBUTION = "CONTRIBUTION"
 
 
+class AssignmentPurpose(enum.StrEnum):
+    INFORMATION = "INFORMATION"
+    ACTION = "ACTION"
+
+
 class AssignmentStatus(enum.StrEnum):
     ACTIVE = "ACTIVE"
     ENDED = "ENDED"
@@ -152,6 +157,7 @@ class OrganizationalUnit(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     code: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
     parent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("organizational_units.id"))
+    level: Mapped[int] = mapped_column(nullable=False, default=1)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     parent: Mapped["OrganizationalUnit | None"] = relationship(remote_side=[id])
 
@@ -162,6 +168,10 @@ class User(Base):
     oidc_subject: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     display_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    organizational_unit_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizational_units.id"), nullable=False
+    )
+    job_function: Mapped[str] = mapped_column(String(200), nullable=False, default="À définir")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
@@ -242,6 +252,9 @@ class IncomingDetails(Base):
     external_reference: Mapped[str | None] = mapped_column(String(200))
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     channel: Mapped[str | None] = mapped_column(String(50))
+    scan_document_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("documents.id"))
+    scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scan_archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Contact(Base):
@@ -288,6 +301,9 @@ class Assignment(Base):
     )
     assigned_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     kind: Mapped[AssignmentKind] = mapped_column(Enum(AssignmentKind), nullable=False)
+    purpose: Mapped[AssignmentPurpose] = mapped_column(
+        Enum(AssignmentPurpose), nullable=False, default=AssignmentPurpose.ACTION
+    )
     status: Mapped[AssignmentStatus] = mapped_column(
         Enum(AssignmentStatus), nullable=False, default=AssignmentStatus.ACTIVE
     )
@@ -366,6 +382,8 @@ class DocumentVersion(Base):
     storage_key: Mapped[str | None] = mapped_column(String(500))
     mime_type: Mapped[str | None] = mapped_column(String(100))
     is_locked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     __table_args__ = (UniqueConstraint("correspondence_id", "version_number"),)

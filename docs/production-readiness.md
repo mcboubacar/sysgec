@@ -5,6 +5,7 @@ Cette checklist constitue la porte de sortie avant toute mise en production. Les
 ## Identité et secrets
 
 - [ ] Créer le realm Keycloak institutionnel, ses clients OIDC, rôles et groupes.
+- [ ] Enregistrer la redirection frontend `/api/auth/callback` et vérifier les origines autorisées.
 - [ ] Remplacer tous les secrets de développement par un gestionnaire de secrets.
 - [ ] Configurer la rotation des secrets S3, Redis, PostgreSQL et OIDC.
 - [ ] Configurer les domaines autorisés, CORS et certificats TLS réels.

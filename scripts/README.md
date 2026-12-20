@@ -20,3 +20,15 @@ AWS_ENDPOINT_URL=http://object-storage:9000 \
 ```
 
 L’export de realm Keycloak reste fourni par l’outil d’administration Keycloak et doit être placé dans un fichier explicitement référencé par `KEYCLOAK_EXPORT_FILE`; aucun secret n’est copié automatiquement depuis `.env`.
+
+## Démonstration locale
+
+Après le démarrage de Compose, les données de démonstration peuvent être chargées dans la base locale :
+
+```bash
+docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U sysgec -d sysgec < scripts/seed-demo-data.sql
+```
+
+La seed est idempotente et alimente les comptes locaux `test-mail-office` et `test-admin` avec des courriers entrants, des courriers sortants et des notifications. Elle ne doit pas être exécutée sur une base de production.
+
+Le [parcours de démonstration ARR-WF-0001 et DEP-2026-000001](../docs/workflow.md#démonstration-locale--arr-wf-0001-et-dep-2026-000001) décrit les deux circuits, les rôles et le résultat dans les Archives.
