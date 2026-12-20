@@ -15,3 +15,32 @@ Vérifications phase 7 : `uv run ... pytest` (11 tests), typecheck/build fronten
 
 Pour un poste où les ports 80/443 sont déjà utilisés, lancer l’edge local avec `CADDY_HTTP_PORT=8088 CADDY_HTTPS_PORT=8443 docker compose --profile edge up -d caddy`.
 
+## Publier sur GitHub et GitLab
+
+La branche `sysgec` est la branche par défaut des deux dépôts `mcboubacar/sysgec`. Depuis un clone configuré pour la publication, utilisez les commandes suivantes après avoir créé vos commits.
+
+```bash
+git switch sysgec
+git push
+```
+
+Cette commande envoie uniquement `sysgec` aux deux dépôts, sans opération de fusion. GitLab reçoit automatiquement `ci.skip` et affiche le pipeline de branche comme ignoré, avec zéro job exécuté. Le workflow GitHub Actions actuel exclut `sysgec` de ses déclencheurs de push.
+
+### Configuration d’un nouveau clone
+
+Assurez-vous d’avoir un accès en écriture aux deux dépôts, avec une authentification HTTPS sur GitHub et SSH sur GitLab. Exécutez ces commandes une fois dans le clone.
+
+```bash
+git switch sysgec
+sysgec_push_config="$(git rev-parse --git-common-dir)/config.sysgec-push"
+git config --file "$sysgec_push_config" remote.publication.url git@gitlab.com:mcboubacar/sysgec.git
+git config --file "$sysgec_push_config" --replace-all remote.publication.pushurl git@gitlab.com:mcboubacar/sysgec.git
+git config --file "$sysgec_push_config" --add remote.publication.pushurl https://github.com/mcboubacar/sysgec.git
+git config --file "$sysgec_push_config" remote.publication.push refs/heads/sysgec:refs/heads/sysgec
+git config --file "$sysgec_push_config" branch.sysgec.pushRemote publication
+git config --file "$sysgec_push_config" push.pushOption ci.skip
+git config --local includeIf.onbranch:sysgec.path config.sysgec-push
+```
+
+La configuration de publication est locale au clone et s’applique uniquement quand `sysgec` est active. Pour vérifier les deux destinations avant de publier, utilisez `git push --dry-run`.
+
