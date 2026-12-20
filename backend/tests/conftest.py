@@ -2,7 +2,7 @@ import pytest_asyncio
 from app.db import get_session
 from app.document_services import get_storage
 from app.main import app
-from app.models import Base, User
+from app.models import Base, OrganizationalUnit, User
 from app.schemas import UserContext
 from app.security import current_user
 from httpx import ASGITransport, AsyncClient
@@ -30,8 +30,17 @@ async def client():
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     async with factory() as session:
+        unit = OrganizationalUnit(name="Bureau courrier", code="BC", level=1)
+        session.add(unit)
+        await session.flush()
         session.add(
-            User(oidc_subject="subject-1", email="admin@example.test", display_name="Admin")
+            User(
+                oidc_subject="subject-1",
+                email="admin@example.test",
+                display_name="Admin",
+                organizational_unit_id=unit.id,
+                job_function="Administrateur fonctionnel",
+            )
         )
         await session.commit()
 

@@ -30,3 +30,5 @@ docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U sysgec -d sysgec < sc
 ```
 
 La seed est idempotente et alimente les comptes locaux `test-mail-office` et `test-admin` avec des courriers entrants, des courriers sortants et des notifications. Elle ne doit pas être exécutée sur une base de production.
+
+Le [parcours de démonstration ARR-WF-0001 et DEP-2026-000001](../docs/workflow.md#démonstration-locale--arr-wf-0001-et-dep-2026-000001) décrit les deux circuits, les rôles et le résultat dans les Archives.

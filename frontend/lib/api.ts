@@ -12,7 +12,9 @@ export type IncomingCorrespondence = {
   registered_at?: string;
   due_at?: string | null;
   closure_reason?: string | null;
+  archive_status?: string;
   row_version?: number;
+  linked_reply_numbers?: string[];
 };
 
 export type IncomingResult =
@@ -21,6 +23,8 @@ export type IncomingResult =
   | { state: "error"; items: []; message: string };
 
 const API_URL = process.env.SYSGEC_INTERNAL_API_URL ?? "http://backend:8000";
+export type Unit = { id: string; name: string; parent_id: string | null };
+export const getUnits = (token?: string) => getJson<Unit[]>("/api/v1/organization/units", token);
 
 export type DashboardSummary = {
   received: number;
@@ -56,6 +60,13 @@ export type Notification = {
 
 export type ArchiveRecord = {
   correspondence_id: string;
+  reference: string;
+  subject: string;
+  summary: string | null;
+  status: string;
+  final_document_id: string | null;
+  can_add_final_scan: boolean;
+  links: { correspondence_id: string; reference: string; label: string }[];
   archived_at: string;
   retention_rule: string;
   physical_location: string | null;
@@ -63,6 +74,7 @@ export type ArchiveRecord = {
 };
 
 export type OutgoingCorrespondence = {
+  content_text: string | null;
   id: string;
   reference: string;
   official_number: string | null;
@@ -70,6 +82,7 @@ export type OutgoingCorrespondence = {
   summary: string | null;
   status: string;
   origin: string;
+  archive_status: string;
   row_version: number;
 };
 
@@ -83,6 +96,7 @@ export type SearchResult = {
 };
 
 export type CurrentUser = {
+  organizational_unit_id: string;
   user_id: string;
   subject: string;
   email: string;

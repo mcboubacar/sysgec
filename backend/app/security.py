@@ -4,9 +4,12 @@ from functools import lru_cache
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
-from app.models import RoleCode
+from app.db import get_session
+from app.models import RoleCode, User
 from app.schemas import UserContext
 
 bearer = HTTPBearer(auto_error=False)
@@ -21,6 +24,7 @@ def _jwks_client(url: str) -> jwt.PyJWKClient:
 async def current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
     settings: Settings = Depends(get_settings),
+    session: AsyncSession = Depends(get_session),
 ) -> UserContext:
     if not credentials:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Bearer token requis")
@@ -39,7 +43,13 @@ async def current_user(
         realm_access = claims.get("realm_access", {})
         raw_roles = claims.get("roles", []) or realm_access.get("roles", [])
         roles = [role for role in raw_roles if role in {item.value for item in RoleCode}]
+        actor = await session.scalar(
+            select(User).where(User.oidc_subject == claims["sub"], User.is_active)
+        )
+        if not actor:
+            raise HTTPException(status_code=403, detail="Compte inactif ou non provisionné")
         return UserContext(
+            unit_ids=[actor.organizational_unit_id],
             subject=claims["sub"],
             email=claims.get("email"),
             display_name=claims.get("name") or claims.get("preferred_username"),

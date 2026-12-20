@@ -25,6 +25,14 @@ async def test_unit_scope_cannot_read_correspondence_assigned_elsewhere(client):
     assert incoming.status_code == 201
     assert unit_a.status_code == 201
     assert unit_b.status_code == 201
+    document = await client.post(
+        f"/api/v1/correspondences/{incoming.json()['id']}/documents",
+        files={"file": ("courrier.pdf", b"%PDF-1.4\n", "application/pdf")},
+    )
+    await client.post(
+        f"/api/v1/incoming/{incoming.json()['id']}/scan-archive",
+        json={"document_id": document.json()["id"]},
+    )
 
     async def routing_authority():
         return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"])
@@ -115,6 +123,14 @@ async def test_concurrent_assignment_version_is_rejected(client):
     )
     assert incoming.status_code == 201
     assert unit.status_code == 201
+    document = await client.post(
+        f"/api/v1/correspondences/{incoming.json()['id']}/documents",
+        files={"file": ("courrier.pdf", b"%PDF-1.4\n", "application/pdf")},
+    )
+    await client.post(
+        f"/api/v1/incoming/{incoming.json()['id']}/scan-archive",
+        json={"document_id": document.json()["id"]},
+    )
 
     async def routing_authority():
         return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"])

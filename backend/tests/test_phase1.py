@@ -38,7 +38,7 @@ async def test_functional_admin_can_create_and_list_units(client):
     assert create.json()["code"] == "DG"
     listed = await client.get("/api/v1/organization/units")
     assert listed.status_code == 200
-    assert [unit["code"] for unit in listed.json()] == ["DG"]
+    assert [unit["code"] for unit in listed.json()] == ["BC", "DG"]
 
 
 @pytest.mark.asyncio
@@ -65,6 +65,49 @@ async def test_mail_office_can_register_and_read_incoming(client):
     listed = await client.get("/api/v1/incoming")
     assert listed.status_code == 200
     assert listed.json()[0]["id"] == body["id"]
+
+
+@pytest.mark.asyncio
+async def test_routing_requires_archived_scan(client):
+    from app.main import app
+
+    incoming = await client.post(
+        "/api/v1/incoming",
+        json={
+            "subject": "Scan obligatoire",
+            "received_at": "2026-12-14T10:00:00Z",
+            "sender": {"name": "Expéditeur"},
+        },
+    )
+
+    async def routing_authority():
+        return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"])
+
+    app.dependency_overrides[current_user] = routing_authority
+    response = await client.post(
+        f"/api/v1/correspondences/{incoming.json()['id']}/submit-routing",
+        json={"expected_row_version": 1},
+    )
+    assert response.status_code == 409
+    assert "scan" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_organization_is_limited_to_five_levels(client):
+    parent_id = None
+    for index in range(1, 6):
+        response = await client.post(
+            "/api/v1/organization/units",
+            json={"name": f"Niveau {index}", "code": f"LVL{index}", "parent_id": parent_id},
+        )
+        assert response.status_code == 201
+        assert response.json()["level"] == index
+        parent_id = response.json()["id"]
+    rejected = await client.post(
+        "/api/v1/organization/units",
+        json={"name": "Niveau 6", "code": "LVL6", "parent_id": parent_id},
+    )
+    assert rejected.status_code == 400
 
 
 @pytest.mark.asyncio
@@ -96,6 +139,16 @@ async def test_routing_assignment_processing_and_motivated_closure(client):
     )
     correspondence = incoming.json()
     unit_id = unit.json()["id"]
+    scanned = await client.post(
+        f"/api/v1/correspondences/{correspondence['id']}/documents",
+        files={"file": ("courrier.pdf", b"%PDF-1.4\n", "application/pdf")},
+    )
+    assert scanned.status_code == 201
+    archived_scan = await client.post(
+        f"/api/v1/incoming/{correspondence['id']}/scan-archive",
+        json={"document_id": scanned.json()["id"]},
+    )
+    assert archived_scan.status_code == 200
 
     async def routing_authority():
         return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"])
@@ -151,6 +204,14 @@ async def test_stale_transition_is_rejected(client):
             "received_at": "2026-12-14T10:00:00Z",
             "sender": {"name": "A"},
         },
+    )
+    scanned = await client.post(
+        f"/api/v1/correspondences/{incoming.json()['id']}/documents",
+        files={"file": ("courrier.pdf", b"%PDF-1.4\n", "application/pdf")},
+    )
+    await client.post(
+        f"/api/v1/incoming/{incoming.json()['id']}/scan-archive",
+        json={"document_id": scanned.json()["id"]},
     )
 
     async def routing_authority():
@@ -242,11 +303,16 @@ async def test_outgoing_full_workflow_with_return_and_locked_signature(client):
         return UserContext(subject="subject-1", roles=["SIGNATORY"])
 
     app.dependency_overrides[current_user] = signatory
+    scan = await client.post(
+        f"/api/v1/correspondences/{outgoing_id}/documents",
+        files={"file": ("signe.pdf", b"%PDF-1.4\n", "application/pdf")},
+    )
+    assert scan.status_code == 201
     signed = await client.post(
         f"/api/v1/outgoing/{outgoing_id}/sign",
         json={
             "expected_row_version": 6,
-            "signed_document_reference": "pending-object-storage/signed-1.pdf",
+            "document_id": scan.json()["id"],
         },
     )
     assert signed.status_code == 200
@@ -286,6 +352,10 @@ async def test_outgoing_full_workflow_with_return_and_locked_signature(client):
     listed = await client.get("/api/v1/archive")
     assert listed.status_code == 200
     assert listed.json()[0]["correspondence_id"] == outgoing_id
+    assert listed.json()[0]["final_document_id"] == scan.json()["id"]
+    final_document = await client.get(f"/api/v1/archive/{outgoing_id}/document")
+    assert final_document.status_code == 200
+    assert final_document.content == b"%PDF-1.4\n"
 
     async def functional_admin():
         return UserContext(subject="subject-1", roles=["FUNCTIONAL_ADMIN"])
