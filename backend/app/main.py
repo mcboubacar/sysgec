@@ -541,9 +541,7 @@ async def _is_descendant_or_same(
             return True
         visited.add(current.id)
         current = (
-            await session.get(OrganizationalUnit, current.parent_id)
-            if current.parent_id
-            else None
+            await session.get(OrganizationalUnit, current.parent_id) if current.parent_id else None
         )
     return False
 
@@ -976,9 +974,8 @@ async def prepare_reply(
 
 
 def _ensure_reply_handler(user: UserContext, correspondence: Correspondence) -> None:
-    if (
-        correspondence.responsible_unit_id not in user.unit_ids
-        or not any(role in {RoleCode.UNIT_MANAGER, RoleCode.CASE_OFFICER} for role in user.roles)
+    if correspondence.responsible_unit_id not in user.unit_ids or not any(
+        role in {RoleCode.UNIT_MANAGER, RoleCode.CASE_OFFICER} for role in user.roles
     ):
         raise HTTPException(status_code=403, detail="Habilitation insuffisante")
 
@@ -1023,9 +1020,7 @@ async def attach_reply(
             created_by=actor.id,
         )
     )
-    await _transition(
-        session, correspondence, actor, IncomingStatus.PENDING_REPLY, "REPLY_LINKED"
-    )
+    await _transition(session, correspondence, actor, IncomingStatus.PENDING_REPLY, "REPLY_LINKED")
     await session.commit()
 
 
@@ -1562,7 +1557,9 @@ async def archive_correspondence(
     if not correspondence:
         raise HTTPException(status_code=404, detail="Courrier introuvable")
     if correspondence.status not in {
-        IncomingStatus.CLOSED, IncomingStatus.CLOSED_WITHOUT_REPLY, IncomingStatus.CLOSED_WITH_REPLY
+        IncomingStatus.CLOSED,
+        IncomingStatus.CLOSED_WITHOUT_REPLY,
+        IncomingStatus.CLOSED_WITH_REPLY,
     }:
         raise HTTPException(status_code=409, detail="Le courrier doit être clôturé avant archivage")
     if correspondence.archive_status == "ARCHIVED":
@@ -1667,16 +1664,20 @@ async def list_archive(
         )
         for link in links:
             outgoing, incoming = items[link.source_id], items[link.target_id]
-            incoming.links.append(ArchivedLink(
-                correspondence_id=outgoing.correspondence_id,
-                reference=outgoing.reference,
-                label="Réponse",
-            ))
-            outgoing.links.append(ArchivedLink(
-                correspondence_id=incoming.correspondence_id,
-                reference=incoming.reference,
-                label="Courrier initial",
-            ))
+            incoming.links.append(
+                ArchivedLink(
+                    correspondence_id=outgoing.correspondence_id,
+                    reference=outgoing.reference,
+                    label="Réponse",
+                )
+            )
+            outgoing.links.append(
+                ArchivedLink(
+                    correspondence_id=incoming.correspondence_id,
+                    reference=incoming.reference,
+                    label="Courrier initial",
+                )
+            )
     await audit(session, None, "ARCHIVE_LISTED", "archive")
     await session.commit()
     return list(items.values())
@@ -2008,9 +2009,12 @@ async def sign_outgoing(
     actor = await _actor(session, user)
     previous = await _outgoing_version(session, correspondence.id)
     document = await session.get(Document, payload.document_id)
-    if (not document or document.correspondence_id != correspondence.id
-            or document.security_status != DocumentSecurityStatus.CLEAN
-            or document.mime_type != "application/pdf"):
+    if (
+        not document
+        or document.correspondence_id != correspondence.id
+        or document.security_status != DocumentSecurityStatus.CLEAN
+        or document.mime_type != "application/pdf"
+    ):
         raise HTTPException(status_code=409, detail="Déposez le PDF signé de ce courrier")
     signed = DocumentVersion(
         document_id=document.id,
