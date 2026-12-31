@@ -38,6 +38,8 @@ Le traitement peut aboutir :
 
 Le courrier départ peut également être créé spontanément, indépendamment de tout courrier arrivé.
 
+Dans son registre entrant, l’utilisateur habilité retrouve les courriers que la ventilation lui a adressés nominativement ou qu’elle a adressés à son unité sans destinataire nominatif. Son registre sortant réunit les courriers qu’il a initiés et les réponses rattachées à ces courriers entrants. Les actions attendues au titre d’un rôle sont accessibles depuis « Mes courriers à traiter ».
+
 Tout courrier départ suit un circuit de rédaction, de validation, de signature, d'enregistrement officiel, d'expédition et de clôture.
 
 Les courriers sont conservés dès leur enregistrement et archivés définitivement après leur traitement.

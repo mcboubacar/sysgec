@@ -1,0 +1,40 @@
+export const registerTranslations = {
+  fr: {
+    back: "Tableau de bord", eyebrow: "Courrier arrivé", title: "Courrier entrant", unitTitle: "Courriers de mon entité",
+    intro: "Consultez les courriers que la ventilation vous a adressés, à titre individuel ou à votre unité.",
+    unitIntro: "Courriers dont votre unité est responsable et que votre compte peut consulter.",
+    create: "Enregistrer un courrier", views: "Vues du courrier entrant", priority: "Priorité", status: "État",
+    form: "Filtrer le registre", allStatuses: "Tous les états", allPriorities: "Toutes", filter: "Filtrer", clear: "Effacer les filtres",
+    loginTitle: "Connectez-vous pour ouvrir le registre", loginMessage: "Le registre applique les rôles et le périmètre organisationnel de votre session.",
+    unavailable: "Le registre n’est pas disponible", denied: "Accès au courrier entrant refusé", deniedMessage: "Votre compte ne dispose pas des droits de consultation du registre.",
+    login: "Se connecter", emptyPage: "Aucun courrier sur cette page", empty: "Aucun courrier à afficher", tryFilters: "Essayez d’autres filtres.",
+    emptyUnit: "Aucun courrier consultable n’est actuellement sous la responsabilité de votre unité.",
+    emptyPersonal: "Les courriers apparaissent ici dès que la ventilation vous les adresse.",
+    count: "courriers", reference: "Référence", subject: "Objet", content: "Contenu", reception: "Réception",
+    information: "Informations", noSummary: "Sans résumé", showPdf: "Afficher le PDF", download: "Télécharger",
+    noScan: "Scan non disponible", moreInfo: "Plus d’infos", pages: "Pages du registre",
+    previousPage: "Page précédente", page: "Page", nextPage: "Page suivante", firstPage: "Première page",
+    preview: "Aperçu arabe du registre et du formulaire de création. Les autres écrans restent en français pendant leur traduction.",
+  },
+  ar: {
+    back: "لوحة القيادة", eyebrow: "البريد الوارد", title: "البريد الوارد", unitTitle: "مراسلات وحدتي",
+    intro: "اطّلع على المراسلات التي وُجّهت إليك أو إلى وحدتك حسب صلاحياتك.",
+    unitIntro: "المراسلات التي تتولى وحدتك مسؤوليتها ويُسمح لحسابك بالاطلاع عليها.",
+    create: "تسجيل مراسلة", views: "طرق عرض البريد الوارد", priority: "الأولوية", status: "الحالة",
+    form: "تصفية السجل", allStatuses: "جميع الحالات", allPriorities: "الكل", filter: "تصفية", clear: "مسح عوامل التصفية",
+    loginTitle: "سجّل الدخول لفتح السجل", loginMessage: "يطبّق السجل أدوارك ونطاق وحدتك التنظيمية.",
+    unavailable: "السجل غير متاح", denied: "رُفض الوصول إلى البريد الوارد", deniedMessage: "لا يملك حسابك صلاحية الاطلاع على السجل.",
+    login: "تسجيل الدخول", emptyPage: "لا توجد مراسلات في هذه الصفحة", empty: "لا توجد مراسلات للعرض", tryFilters: "جرّب عوامل تصفية أخرى.",
+    emptyUnit: "لا توجد حاليًا مراسلات ضمن مسؤولية وحدتك يُسمح لك بالاطلاع عليها.",
+    emptyPersonal: "تظهر المراسلات هنا عندما تُوجّه إليك أو إلى وحدتك.",
+    count: "مراسلات", reference: "المرجع", subject: "الموضوع", content: "المحتوى", reception: "الاستلام",
+    information: "معلومات", noSummary: "لا يوجد ملخص", showPdf: "عرض PDF", download: "تنزيل",
+    noScan: "النسخة الممسوحة غير متاحة", moreInfo: "مزيد من المعلومات", pages: "صفحات السجل",
+    previousPage: "الصفحة السابقة", page: "صفحة", nextPage: "الصفحة التالية", firstPage: "الصفحة الأولى",
+    preview: "هذه معاينة للسجل ونموذج إنشاء المراسلة بالعربية. تبقى الشاشات الأخرى بالفرنسية ريثما تُترجم.",
+  },
+} as const;
+
+export const arabicPriorityLabels: Record<string, string> = {
+  NORMAL: "عادية", HIGH: "عالية", URGENT: "عاجلة",
+};

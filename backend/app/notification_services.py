@@ -7,8 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import (
     Assignment,
     AssignmentKind,
+    AssignmentPurpose,
     AssignmentStatus,
     Correspondence,
+    IncomingStatus,
     Notification,
     Role,
     RoleCode,
@@ -47,7 +49,7 @@ async def users_for_roles(
         select(User)
         .join(UserRoleScope, UserRoleScope.user_id == User.id)
         .join(Role, Role.id == UserRoleScope.role_id)
-        .where(User.is_active.is_(True), Role.code.in_(roles))
+        .where(User.is_active, User.keycloak_enabled, Role.code.in_(roles))
     )
     if unit_id:
         query = query.where(UserRoleScope.organizational_unit_id == unit_id)
@@ -57,26 +59,41 @@ async def users_for_roles(
 async def responsible_recipients(
     session: AsyncSession, correspondence: Correspondence
 ) -> list[uuid.UUID]:
-    assignment = await session.scalar(
-        select(Assignment)
-        .where(
-            Assignment.correspondence_id == correspondence.id,
-            Assignment.kind == AssignmentKind.RESPONSIBLE,
-            Assignment.status == AssignmentStatus.ACTIVE,
-        )
-        .order_by(Assignment.assigned_at.desc())
-    )
-    if not assignment:
+    unit_id = correspondence.responsible_unit_id
+    if unit_id is None:
         return []
-    if assignment.assigned_user_id:
-        return [assignment.assigned_user_id]
-    users = await users_for_roles(
-        session, {RoleCode.UNIT_MANAGER, RoleCode.CASE_OFFICER}, assignment.organizational_unit_id
+    assignees = set(
+        await session.scalars(
+            select(Assignment.assigned_user_id).where(
+                Assignment.correspondence_id == correspondence.id,
+                Assignment.organizational_unit_id == unit_id,
+                Assignment.kind == AssignmentKind.RESPONSIBLE,
+                Assignment.status == AssignmentStatus.ACTIVE,
+                Assignment.purpose == AssignmentPurpose.ACTION,
+            )
+        )
     )
-    return [user.id for user in users]
+    if not assignees:
+        return []
+    users = await users_for_roles(session, {RoleCode.UNIT_MANAGER, RoleCode.CASE_OFFICER}, unit_id)
+    return [
+        user.id
+        for user in users
+        if user.organizational_unit_id == unit_id and (None in assignees or user.id in assignees)
+    ]
+
+
+TERMINAL_STATUSES = {
+    IncomingStatus.CLOSED,
+    IncomingStatus.CLOSED_WITH_REPLY,
+    IncomingStatus.CLOSED_WITHOUT_REPLY,
+    IncomingStatus.CANCELLED,
+}
 
 
 def is_overdue(correspondence: Correspondence, now: datetime | None = None) -> bool:
+    if correspondence.status in TERMINAL_STATUSES or correspondence.archive_status != "ACTIVE":
+        return False
     now = now or datetime.now(UTC)
     if correspondence.due_at and correspondence.due_at.tzinfo is None:
         now = now.replace(tzinfo=None)

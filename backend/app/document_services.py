@@ -14,11 +14,13 @@ from pypdf import PdfReader
 
 from app.config import Settings, get_settings
 
-ALLOWED_MIME_TYPES = {
+OCR_MIME_TYPES = {
     "application/pdf",
     "image/jpeg",
     "image/png",
     "image/tiff",
+}
+ALLOWED_MIME_TYPES = OCR_MIME_TYPES | {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
@@ -145,10 +147,10 @@ def normalize_text(text: str) -> str:
 def extract_text(filename: str, mime_type: str, content: bytes, languages: str) -> str:
     if mime_type == "application/pdf":
         reader = PdfReader(io.BytesIO(content))
-        text = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
-        if text:
-            return text
-        return _ocr_pdf(content, languages)
+        pages = [page.extract_text() or "" for page in reader.pages]
+        if pages and all(page.strip() for page in pages):
+            return "\n".join(pages).strip()
+        return _ocr_pdf(content, languages, pages)
     if mime_type.startswith("image/"):
         return _ocr_image(content, Path(filename).suffix, languages)
     return ""
@@ -170,13 +172,42 @@ def _ocr_image(content: bytes, suffix: str, languages: str) -> str:
         return result.stdout.strip()
 
 
-def _ocr_pdf(content: bytes, languages: str) -> str:
+def _merge_ocr_text(sidecar: str, native_pages: list[str]) -> str:
+    # OCRmyPDF collapses each consecutive run of skipped pages into one marker.
+    pages: list[str] = []
+    for text in sidecar.split("\f"):
+        marker = re.fullmatch(r"\[OCR skipped on page\(s\) (\d+)(?:-(\d+))?\]", text)
+        if marker:
+            start = int(marker[1])
+            end = int(marker[2] or marker[1])
+            if start != len(pages) + 1 or not start <= end <= len(native_pages):
+                raise RuntimeError("Plage de pages OCR incohérente")
+            pages.extend(native_pages[start - 1 : end])
+        else:
+            pages.append(text.strip())
+    if len(pages) != len(native_pages):
+        raise RuntimeError("Nombre de pages OCR incohérent")
+    return "\n".join(pages).strip()
+
+
+def _ocr_pdf(content: bytes, languages: str, native_pages: list[str]) -> str:
     with tempfile.TemporaryDirectory(prefix="sysgec-ocr-") as directory:
         source = Path(directory) / "source.pdf"
         output = Path(directory) / "ocr.pdf"
+        sidecar = Path(directory) / "ocr.txt"
         source.write_bytes(content)
         result = subprocess.run(
-            ["ocrmypdf", "--deskew", "-l", languages, str(source), str(output)],
+            [
+                "ocrmypdf",
+                "--skip-text",
+                "--deskew",
+                "--sidecar",
+                str(sidecar),
+                "-l",
+                languages,
+                str(source),
+                str(output),
+            ],
             capture_output=True,
             text=True,
             timeout=300,
@@ -184,8 +215,8 @@ def _ocr_pdf(content: bytes, languages: str) -> str:
         )
         if result.returncode != 0:
             raise RuntimeError("Échec OCRmyPDF")
-        reader = PdfReader(str(output))
-        return "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+        # Re-reading the PDF text layer can reverse Arabic letters within words.
+        return _merge_ocr_text(sidecar.read_text(encoding="utf-8"), native_pages)
 
 
 def document_key(correspondence_id: uuid.UUID, document_id: uuid.UUID, filename: str) -> str:

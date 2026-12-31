@@ -1,113 +1,152 @@
 import Image from "next/image";
 import Link from "next/link";
-import { getCurrentUser, getDashboard, getNotifications } from "../lib/api";
+import { getCurrentUser, getDashboard, getNotifications, getUnreadCount } from "../lib/api";
 import { getAccessToken } from "../lib/session";
 import { redirect } from "next/navigation";
+import { homeTranslations } from "../lib/home-translations";
+import { notificationContent } from "../lib/notification-content";
 
 export const dynamic = "force-dynamic";
 
-export default async function Home() {
+export default async function Home({ searchParams }: { searchParams: Promise<{ lang?: string }> }) {
+  const arabic = (await searchParams).lang === "ar";
+  const t = homeTranslations[arabic ? "ar" : "fr"];
+  const searchHref = arabic ? "/recherche?lang=ar" : "/recherche";
+  const incomingHref = arabic ? "/registre?lang=ar" : "/registre";
+  const outgoingHref = arabic ? "/sortant?lang=ar" : "/sortant";
+  const basketsHref = arabic ? "/bannettes?lang=ar" : "/bannettes";
+  const archivesHref = arabic ? "/archives?lang=ar" : "/archives";
+  const notificationsHref = arabic ? "/notifications?lang=ar" : "/notifications";
+  const contactsHref = arabic ? "/contacts?lang=ar" : "/contacts";
+  const reportsHref = arabic ? "/rapports?lang=ar" : "/rapports";
+  const profileHref = arabic ? "/profil?lang=ar" : "/profil";
+  const administrationHref = arabic ? "/administration?lang=ar" : "/administration";
   const token = await getAccessToken();
   const userResult = await getCurrentUser(token);
-  if (userResult.state !== "ready") redirect("/connexion");
-  const dashboardResult = await getDashboard(token);
-  const notificationsResult = await getNotifications(token);
-  const dashboard = dashboardResult.state === "ready" ? dashboardResult.data : null;
-  const unreadNotifications = notificationsResult.state === "ready"
-    ? notificationsResult.data.filter((notification) => notification.read_at === null).length
-    : 0;
-  const displayName = userResult.data.display_name;
+  if (userResult.state !== "ready") redirect(arabic ? "/connexion?lang=ar" : "/connexion");
+  const { access, roles, display_name: displayName } = userResult.data;
+  const canRoute = roles.includes("ROUTING_AUTHORITY");
+  const canTreat = access.tasks && roles.some((role) => ["UNIT_MANAGER", "CASE_OFFICER"].includes(role));
+  const canSign = roles.includes("SIGNATORY");
+  const canAdminister = access.organization || access.identities || access.audit;
+  const canReport = roles.some((role) => ["MAIL_OFFICE", "ROUTING_AUTHORITY", "FUNCTIONAL_ADMIN", "AUDITOR", "UNIT_MANAGER", "CASE_OFFICER"].includes(role));
+  const [dashboardResult, notificationsResult, unreadResult] = await Promise.all([
+    access.incoming || access.outgoing ? getDashboard(token) : undefined,
+    getNotifications(token, false, 0, 3),
+    getUnreadCount(token),
+  ]);
+  const dashboard = dashboardResult?.state === "ready" ? dashboardResult.data : null;
+  const unreadNotifications = unreadResult.state === "ready" ? unreadResult.data : "—";
+  const today = new Intl.DateTimeFormat(arabic ? "ar" : "fr-FR", { dateStyle: "full", timeZone: "UTC" }).format(new Date());
   const initials = displayName.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase();
   const closed = (dashboard?.closed_with_reply ?? 0) + (dashboard?.closed_without_reply ?? 0);
-  const canInitiateOutgoing = userResult.data.roles.some((role) => ["MAIL_OFFICE", "UNIT_MANAGER", "CASE_OFFICER"].includes(role));
+  const canInitiateOutgoing = userResult.data.can_create_outgoing;
   return (
     <>
-      <a className="skip-link" href="#contenu">Aller au contenu</a>
-      <div className="shell">
-        <aside className="sidebar" aria-label="Navigation principale">
+      <a className="skip-link" href="#contenu" lang={arabic ? "ar" : "fr"}>{t.skip}</a>
+      <div className="shell" lang={arabic ? "ar" : "fr"} dir={arabic ? "rtl" : "ltr"}>
+        <aside className="sidebar" aria-label={t.navigation}>
           <div className="brand">
-            <Link className="brand-identity" href="/" aria-label="MCB — SYSGEC">
+            <Link className="brand-identity" href={arabic ? "/?lang=ar" : "/"} aria-label="MCB — SYSGEC">
               <Image src="/MCB_logo.png" alt="MCB — Building The Digital Future" width={290} height={97} priority />
             </Link>
             <div className="brand-product">
               <strong>SYSGEC</strong>
-              <span>Courrier administratif</span>
+              <span>{t.product}</span>
             </div>
           </div>
           <nav>
-            <a className="nav-item active" href="#tableau-de-bord" aria-current="page">Tableau de bord</a>
-            <Link className="nav-item" href="/registre">Courrier entrant</Link>
-            <Link className="nav-item" href="/bannettes">Mes courriers à traiter</Link>
-            <Link className="nav-item" href="/sortant">Courrier sortant</Link>
-            <Link className="nav-item" href="/archives">Archives</Link>
-            <Link className="nav-item" href="/notifications">Notifications <span className="nav-count">{unreadNotifications}</span></Link>
-            {(userResult.data.roles.includes("FUNCTIONAL_ADMIN") || userResult.data.roles.includes("SYSTEM_ADMIN")) && <Link className="nav-item" href="/administration">Administration</Link>}
+            <a className="nav-item active" href="#contenu" aria-current="page">{t.dashboard}</a>
+            {access.incoming && <Link className="nav-item" href={incomingHref}>{t.incoming}</Link>}
+            {access.tasks && <Link className="nav-item" href={basketsHref}>{t.tasks}</Link>}
+            {access.outgoing && <Link className="nav-item" href={outgoingHref}>{t.outgoing}</Link>}
+            {access.archives && <Link className="nav-item" href={archivesHref}>{t.archives}</Link>}
+            {access.search && <Link className="nav-item" href={searchHref}>{t.search}</Link>}
+            {(userResult.data.can_create_outgoing || roles.includes("FUNCTIONAL_ADMIN")) && <Link className="nav-item" href={contactsHref}>{t.contacts}</Link>}
+            {canReport && <Link className="nav-item" href={reportsHref}>{t.reports}</Link>}
+            <Link className="nav-item" href={notificationsHref}>{t.notifications} <span className="nav-count">{unreadNotifications}</span></Link>
+            {canAdminister && <Link className="nav-item" href={administrationHref}>{t.administration}</Link>}
           </nav>
           <div className="sidebar-footer">
-            <span className="status-dot" aria-hidden="true" /> Services opérationnels
-            <small>Dernière synchronisation · à l’instant</small>
+            <span className="status-dot" aria-hidden="true" /> {t.services}
+            <small>{t.sync}</small>
           </div>
         </aside>
 
         <main id="contenu" className="main-content">
           <header className="topbar">
             <div>
-              <p className="eyebrow">Lundi 14 décembre 2026</p>
-              <h1>Bonjour, {displayName}</h1>
+              <p className="eyebrow">{today}</p>
+              <h1>{t.greeting}{arabic ? "،" : ","} {displayName}</h1>
             </div>
             <div className="top-actions">
-              <Link className="icon-button" href="/recherche" aria-label="Rechercher un courrier">⌕</Link>
-              <Link className="profile" href="/profil" aria-label="Ouvrir mon profil">
+              <Link className="secondary-button language-switch" href={arabic ? "/" : "/?lang=ar"} hrefLang={arabic ? "fr" : "ar"}>{t.language}</Link>
+              {access.search && <Link className="top-search-link" href={searchHref}>{t.searchMail}</Link>}
+              <Link className="profile" href={profileHref} aria-label={t.profile}>
                 <span className="avatar">{initials}</span>
                 <span className="profile-name">{displayName}</span>
                 <span aria-hidden="true">⌄</span>
               </Link>
-              <a className="logout-button" href="/api/auth/logout">Déconnexion</a>
+              <a className="logout-button" href="/api/auth/logout">{t.logout}</a>
             </div>
           </header>
 
-          <section className="welcome-panel" aria-labelledby="welcome-title">
+          {arabic && <p className="language-preview" role="status">{t.preview}</p>}
+          {(access.incoming || access.outgoing || access.archives) && <section className="welcome-panel" aria-labelledby="welcome-title">
             <div>
-              <p className="eyebrow warm">Vue d’ensemble</p>
-              <h2 id="welcome-title">Suivi du courrier</h2>
-              <p>Retrouvez les dossiers à traiter et les échéances qui appellent votre attention.</p>
+              <p className="eyebrow warm">{t.overview}</p>
+              <h2 id="welcome-title">{t.tracking}</h2>
             </div>
             <div className="welcome-actions">
-              <><Link className="primary-button" href="/registre">Courrier entrant</Link><Link className="secondary-button light" href="/sortant">Courrier sortant</Link>{canInitiateOutgoing && <Link className="secondary-button light" href="/sortant/nouveau">Initier un courrier</Link>}</>
+              {access.incoming && <Link className="primary-button" href={incomingHref}>{t.incoming}</Link>}
+              {access.outgoing && <Link className="secondary-button light" href={outgoingHref}>{t.outgoing}</Link>}
+              {canInitiateOutgoing && <Link className="secondary-button light" href={arabic ? "/sortant/nouveau?lang=ar" : "/sortant/nouveau"}>{t.createOutgoing}</Link>}
+              {access.archives && <Link className="secondary-button light" href={archivesHref}>{t.archives}</Link>}
             </div>
-          </section>
+          </section>}
 
-          <section className="metrics" aria-label="Indicateurs du jour">
-            <article className="metric-card"><span>À ventiler</span><strong>{dashboard?.to_route ?? "—"}</strong><small>Dans votre périmètre</small></article>
-            <article className="metric-card"><span>En traitement</span><strong>{dashboard?.in_progress ?? "—"}</strong><small>Dans votre périmètre</small></article>
-            <article className="metric-card alert"><span>Échéances dépassées</span><strong>{dashboard?.overdue ?? "—"}</strong><small className="negative">À traiter en priorité</small></article>
-            <Link className="metric-card metric-card-link" href="/sortant"><span>Courriers départ</span><strong>{dashboard?.sent ?? "—"}</strong><small>Dans votre périmètre</small></Link>
-          </section>
+          {dashboard && (canRoute || canTreat || access.outgoing) && <section className="metrics" aria-label={t.indicators}>
+            {canRoute && <article className="metric-card"><span>{t.toRoute}</span><strong>{dashboard.to_route}</strong><small>{t.inScope}</small></article>}
+            {canTreat && <article className="metric-card"><span>{t.processing}</span><strong>{dashboard.in_progress}</strong><small>{t.inScope}</small></article>}
+            {canTreat && <article className="metric-card alert"><span>{t.overdue}</span><strong>{dashboard.overdue}</strong><small className="negative">{t.priority}</small></article>}
+            {access.outgoing && <Link className="metric-card metric-card-link" href={outgoingHref}><span>{t.dispatched}</span><strong>{dashboard.sent}</strong><small>{dashboard.to_dispatch} {t.toDispatch}</small></Link>}
+          </section>}
 
-          <div className="content-grid">
-            <section className="panel activity-panel" id="bannettes" aria-labelledby="activity-title">
+          {(access.tasks || (dashboard && access.incoming)) && <div className="content-grid">
+            {access.tasks && <section className="panel activity-panel" id="bannettes" aria-labelledby="activity-title">
               <div className="panel-heading">
-                <div><p className="eyebrow">À traiter maintenant</p><h2 id="activity-title">Mes priorités</h2></div>
-                <Link href="/bannettes">Voir tout</Link>
+                <div><p className="eyebrow">{t.now}</p><h2 id="activity-title">{t.myPriorities}</h2></div>
+                <Link href={basketsHref}>{t.seeAll}</Link>
               </div>
               <div className="priority-list">
-                <p className="dashboard-note">Les affectations et échéances sont filtrées selon votre rôle et votre unité.</p>
-                <Link className="priority-row" href="/bannettes"><span className="priority-mark urgent" /><span><strong>Ouvrir mes courriers à traiter</strong><small>Consulter les dossiers qui vous sont affectés.</small></span><time>Voir</time></Link>
+                <Link className="priority-row" href={basketsHref}><span className="priority-mark urgent" /><span><strong>{t.openTasks}</strong><small>{t.tasksIntro}</small></span><time>{t.see}</time></Link>
               </div>
-            </section>
+            </section>}
 
-            <section className="panel flow-panel" id="registre" aria-labelledby="flow-title">
-              <div className="panel-heading"><div><p className="eyebrow">Activité récente</p><h2 id="flow-title">Le flux du courrier</h2></div><span className="period">Cette semaine ⌄</span></div>
-              <div className="flow-visual" aria-label="Répartition des courriers par étape">
-                <div className="flow-ring"><strong>{dashboard?.received ?? "—"}</strong><span>reçus</span></div>
-                <div className="legend"><span><i className="legend-dot blue" />Réception <b>{dashboard?.received ?? "—"}</b></span><span><i className="legend-dot teal" />Traitement <b>{dashboard?.in_progress ?? "—"}</b></span><span><i className="legend-dot copper" />Validation <b>{dashboard?.to_approve ?? "—"}</b></span><span><i className="legend-dot pale" />Clôture <b>{closed}</b></span></div>
+            {dashboard && access.incoming && <section className="panel flow-panel" id="registre" aria-labelledby="flow-title">
+              <div className="panel-heading"><div><p className="eyebrow">{t.registerActivity}</p><h2 id="flow-title">{t.mailFlow}</h2></div><span className="period">{t.allPeriods}</span></div>
+              <div className="flow-visual" aria-label={t.processingIndicators}>
+                <div className="flow-ring"><strong>{dashboard?.received ?? "—"}</strong><span>{t.received}</span></div>
+                <div className="legend"><span><i className="legend-dot blue" />{t.reception} <b>{dashboard?.received ?? "—"}</b></span><span><i className="legend-dot teal" />{t.treatment} <b>{dashboard?.in_progress ?? "—"}</b></span><span><i className="legend-dot copper" />{t.approval} <b>{dashboard?.to_approve ?? "—"}</b></span><span><i className="legend-dot pale" />{t.closure} <b>{closed}</b></span></div>
               </div>
-            </section>
-          </div>
+            </section>}
+          </div>}
 
           <section className="panel notice-panel" id="notifications" aria-labelledby="notice-title">
-            <div className="panel-heading"><div><p className="eyebrow">Notifications récentes</p><h2 id="notice-title">Dernières notifications</h2></div><Link href="/notifications">Tout afficher</Link></div>
-            <div className="notice-list"><p><span className="notice-icon">↗</span><span><strong>Vos notifications sont personnelles</strong><small>Consultez la liste complète pour voir les dernières actions.</small></span></p><p><span className="notice-icon copper-icon">!</span><span><strong>{dashboard?.to_sign ?? 0} courrier(s) attendent une signature</strong><small>Indicateur calculé pour votre périmètre.</small></span></p></div>
+            <div className="panel-heading"><div><p className="eyebrow">{t.recentNotifications}</p><h2 id="notice-title">{t.latestNotifications}</h2></div><Link href={notificationsHref}>{t.showAll}</Link></div>
+            <div className="notice-list">
+              {notificationsResult.state !== "ready" ? <p>{t.unavailableNotifications}</p>
+                : notificationsResult.data.length === 0 ? <p>{t.noNotifications}</p>
+                : notificationsResult.data.map((item) => {
+                  const content = notificationContent(item, arabic ? "ar" : "fr");
+                  return (
+                  <p key={item.id}>
+                    <span className="notice-icon" aria-hidden="true">{item.read_at ? "✓" : "•"}</span>
+                    <span><strong lang={content.language} dir={content.language === "ar" ? "rtl" : "ltr"}>{content.title}</strong>{!item.read_at && <> · <strong>{t.unread}</strong></>}<small lang={content.language} dir={content.language === "ar" ? "rtl" : "ltr"}>{content.message}</small></span>
+                  </p>
+                ); })}
+              {canSign && dashboard && <p><span className="notice-icon copper-icon">!</span><span><strong>{dashboard.to_sign} {t.pendingSignature}</strong><small>{t.calculatedScope}</small></span></p>}
+            </div>
           </section>
         </main>
       </div>

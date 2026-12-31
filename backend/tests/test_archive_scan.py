@@ -38,9 +38,13 @@ async def test_add_final_archive_scan_once_with_antivirus_check(client, monkeypa
     pdf = b"%PDF-1.4\n"
     files = {"file": ("scan.pdf", pdf, "application/pdf")}
     assert (await client.post(url, files=files)).status_code == 409
+    path = f"/api/v1/correspondences/{incoming_id}/archive"
+    for extra, status in [({}, 409), ({"missing_document_reason": "  "}, 422)]:
+        result = await client.post(path, json={"retention_rule": "Démonstration", **extra})
+        assert result.status_code == status
     archived = await client.post(
         f"/api/v1/correspondences/{incoming_id}/archive",
-        json={"retention_rule": "Démonstration"},
+        json={"retention_rule": "Démonstration", "missing_document_reason": "Reprise papier"},
     )
     assert archived.status_code == 200
     assert (await client.get("/api/v1/archive")).json()[0]["can_add_final_scan"] is True

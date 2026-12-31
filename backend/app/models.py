@@ -4,10 +4,12 @@ from datetime import datetime
 
 from sqlalchemy import (
     CHAR,
+    BigInteger,
     Boolean,
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     String,
     Text,
     TypeDecorator,
@@ -51,6 +53,9 @@ class RoleCode(enum.StrEnum):
     FUNCTIONAL_ADMIN = "FUNCTIONAL_ADMIN"
     SYSTEM_ADMIN = "SYSTEM_ADMIN"
     AUDITOR = "AUDITOR"
+    CLEARANCE_RESTRICTED = "CLEARANCE_RESTRICTED"
+    CLEARANCE_CONFIDENTIAL = "CLEARANCE_CONFIDENTIAL"
+    CLEARANCE_HIGHLY_CONFIDENTIAL = "CLEARANCE_HIGHLY_CONFIDENTIAL"
 
 
 class CorrespondenceType(enum.StrEnum):
@@ -172,6 +177,10 @@ class User(Base):
         ForeignKey("organizational_units.id"), nullable=False
     )
     job_function: Mapped[str] = mapped_column(String(200), nullable=False, default="À définir")
+    oidc_unit_iat: Mapped[int | None] = mapped_column(BigInteger)
+    oidc_roles_iat: Mapped[int | None] = mapped_column(BigInteger)
+    keycloak_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    keycloak_disabled_at: Mapped[int | None] = mapped_column(BigInteger)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
@@ -266,6 +275,18 @@ class Contact(Base):
     phone: Mapped[str | None] = mapped_column(String(50))
 
 
+class DirectoryContact(Base):
+    """Contact partagé explicitement, distinct des parties historiques des courriers."""
+
+    __tablename__ = "directory_contacts"
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(300), nullable=False)
+    organization: Mapped[str | None] = mapped_column(String(300))
+    email: Mapped[str | None] = mapped_column(String(320))
+    phone: Mapped[str | None] = mapped_column(String(50))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class CorrespondenceParty(Base):
     __tablename__ = "correspondence_parties"
     __table_args__ = (UniqueConstraint("correspondence_id", "contact_id", "role"),)
@@ -277,14 +298,33 @@ class CorrespondenceParty(Base):
     role: Mapped[str] = mapped_column(String(30), nullable=False)
 
 
+class Keyword(Base):
+    __tablename__ = "keywords"
+    __table_args__ = (UniqueConstraint("normalized_label", name="uq_keywords_normalized_label"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    label: Mapped[str] = mapped_column(String(100), nullable=False)
+    normalized_label: Mapped[str] = mapped_column(String(100), nullable=False)
+
+
+class CorrespondenceKeyword(Base):
+    __tablename__ = "correspondence_keywords"
+    __table_args__ = (Index("ix_correspondence_keywords_keyword_id", "keyword_id"),)
+    correspondence_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("correspondences.id"), primary_key=True
+    )
+    keyword_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("keywords.id"), primary_key=True)
+
+
 class WorkflowEvent(Base):
     __tablename__ = "workflow_events"
+    __table_args__ = (Index("ix_workflow_events_actor_time", "actor_user_id", "created_at", "id"),)
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     correspondence_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("correspondences.id"), nullable=False
     )
     actor_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     action: Mapped[str] = mapped_column(String(100), nullable=False)
+    destination: Mapped[str | None] = mapped_column(Text)
     previous_status: Mapped[str | None] = mapped_column(String(50))
     new_status: Mapped[str | None] = mapped_column(String(50))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -406,6 +446,8 @@ class Document(Base):
     ocr_status: Mapped[OcrStatus] = mapped_column(
         Enum(OcrStatus), nullable=False, default=OcrStatus.NOT_REQUESTED
     )
+    ocr_attempts: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
+    ocr_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     extracted_text: Mapped[str | None] = mapped_column(Text)
     normalized_text: Mapped[str | None] = mapped_column(Text)
     failure_reason: Mapped[str | None] = mapped_column(String(500))

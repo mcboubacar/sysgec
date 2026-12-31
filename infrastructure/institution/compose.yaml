@@ -1,0 +1,99 @@
+name: sysgec-institution
+
+x-service: &service
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  init: true
+
+x-python: &python
+  <<: *service
+  image: ${BACKEND_IMAGE:?Image backend requise}
+  networks: [application, services]
+  env_file: ["${CONFIG_DIR:?Répertoire externe requis}/services.env"]
+
+x-environment: &environment
+  APP_ENV: production
+  CELERY_ENABLED: "true"
+  CLAMAV_ENABLED: "true"
+  OCR_LANGUAGES: fra+ara
+
+services:
+  backend:
+    <<: *python
+    env_file:
+      - "${CONFIG_DIR}/services.env"
+      - "${CONFIG_DIR}/identity.env"
+    environment:
+      <<: *environment
+      ALLOWED_HOSTS: backend,127.0.0.1
+      FRONTEND_ORIGIN: https://${APP_HOST:?Domaine requis}
+      OIDC_ISSUER_URL: ${ISSUER:?Emetteur requis}
+      OIDC_JWKS_URL: ${ISSUER}/protocol/openid-connect/certs
+      OIDC_KEYCLOAK_INTERNAL_URL: ${ISSUER}
+      OIDC_REQUIRED: "true"
+      RATE_LIMIT_ENABLED: "true"
+      RATE_LIMIT_PER_MINUTE: ${API_BUDGET:?Budget agrégé requis}
+      METRICS_ENABLED: "true"
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+  worker:
+    <<: *python
+    environment: *environment
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=WARNING", "--concurrency=${WORKER_CONCURRENCY:?Capacité OCR requise}"]
+    depends_on:
+      backend: {condition: service_healthy}
+  scheduler:
+    <<: *python
+    environment: *environment
+    command: ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=WARNING", "--schedule=/var/lib/beat/schedule"]
+    volumes: ["beat:/var/lib/beat"]
+    depends_on:
+      backend: {condition: service_healthy}
+  frontend:
+    <<: *service
+    image: ${FRONTEND_IMAGE:?Image frontend requise}
+    networks: [application, services]
+    env_file: ["${CONFIG_DIR}/session.env"]
+    environment:
+      NODE_ENV: production
+      SYSGEC_INTERNAL_API_URL: http://backend:8000
+      SYSGEC_OIDC_ISSUER: ${ISSUER}
+      SYSGEC_OIDC_REDIRECT_URI: https://${APP_HOST}/api/auth/callback
+      SYSGEC_OIDC_CLIENT_ID: sysgec-frontend
+    depends_on:
+      backend: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/',{redirect:'manual'}).then(r=>process.exit(r.status<400?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+  caddy:
+    <<: *service
+    image: ${CADDY_IMAGE:?Image Caddy requise}
+    networks: [application, ingress]
+    environment:
+      APP_HOST: ${APP_HOST}
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro"]
+    secrets: [certificate, private_key]
+    ports: ["443:443"]
+    depends_on:
+      frontend: {condition: service_healthy}
+
+networks:
+  application:
+    internal: true
+  ingress: {}
+  services: {}
+
+volumes:
+  beat: {}
+
+secrets:
+  certificate:
+    file: ${CONFIG_DIR}/fullchain.pem
+  private_key:
+    file: ${CONFIG_DIR}/privkey.pem

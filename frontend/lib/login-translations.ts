@@ -1,0 +1,4 @@
+export const loginTranslations = {
+  fr: { eyebrow: "Espace institutionnel", title: "Connexion à SYSGEC", intro: "Utilisez votre compte institutionnel pour accéder à votre tableau de bord et aux courriers autorisés.", denied: "Votre compte ne peut pas accéder à SYSGEC. Faites vérifier son activation, son rôle et son unité de rattachement.", button: "Se connecter", help: "Vous serez redirigé vers la page sécurisée de connexion de l’institution.", language: "Langue de l’interface" },
+  ar: { eyebrow: "الفضاء المؤسسي", title: "تسجيل الدخول إلى SYSGEC", intro: "استخدم حسابك المؤسسي للوصول إلى لوحة القيادة والمراسلات المسموح لك بها.", denied: "لا يستطيع حسابك الوصول إلى SYSGEC. اطلب التحقق من تفعيله ودوره والوحدة التي ينتمي إليها.", button: "تسجيل الدخول", help: "ستُحال إلى صفحة تسجيل الدخول الآمنة للمؤسسة.", language: "لغة الواجهة" },
+} as const;

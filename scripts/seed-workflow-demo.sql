@@ -24,13 +24,13 @@ SET organizational_unit_id = CASE email
   END,
   job_function = CASE email
     WHEN 'test-admin@sysgec.test' THEN 'Administrateur fonctionnel'
-    WHEN 'test-mail-office@sysgec.test' THEN 'Agent du bureau courrier'
+    WHEN 'test-mail-office@sysgec.test' THEN 'Agent du bureau du courrier'
     ELSE job_function
   END
 WHERE email IN ('test-admin@sysgec.test', 'test-mail-office@sysgec.test');
 
 INSERT INTO roles (id, code, name) VALUES
-  ('60000000-0000-0000-0000-000000000001', 'MAIL_OFFICE', 'Bureau courrier'),
+  ('60000000-0000-0000-0000-000000000001', 'MAIL_OFFICE', 'Bureau du courrier'),
   ('60000000-0000-0000-0000-000000000002', 'ROUTING_AUTHORITY', 'Structure de ventilation'),
   ('60000000-0000-0000-0000-000000000003', 'UNIT_MANAGER', 'Responsable de structure'),
   ('60000000-0000-0000-0000-000000000004', 'CASE_OFFICER', 'Agent chargé du dossier'),
@@ -51,27 +51,20 @@ JOIN roles r ON r.code::text = x.role_code
 ON CONFLICT (user_id, role_id, organizational_unit_id) DO NOTHING;
 
 INSERT INTO correspondences (id, type, reference, subject, summary, letter_date, registered_at, priority, confidentiality, status, responsible_unit_id, created_by)
-SELECT '20000000-0000-0000-0000-000000000201', 'INCOMING', 'ARR-WF-0001', 'Demande de réunion de coordination', 'À ventiler vers la direction compétente.', now() - interval '2 days', now() - interval '2 days', 'HIGH', 'NORMAL', 'PENDING_ROUTING', NULL, u.id
+SELECT '20000000-0000-0000-0000-000000000201', 'INCOMING', 'ARR-WF-0001', 'Demande de réunion de coordination', 'À ventiler vers la direction compétente.', now() - interval '2 days', now() - interval '2 days', 'HIGH', 'NORMAL', 'REGISTERED', NULL, u.id
 FROM users u WHERE u.email = 'test-mail-office@sysgec.test'
-ON CONFLICT (reference) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 INSERT INTO incoming_details (correspondence_id, external_reference, received_at, channel)
 VALUES ('20000000-0000-0000-0000-000000000201', 'EXT-WF-001', now() - interval '2 days', 'COURRIER')
 ON CONFLICT (correspondence_id) DO UPDATE SET external_reference = EXCLUDED.external_reference;
 
-INSERT INTO documents (id, correspondence_id, original_filename, mime_type, size_bytes, sha256, storage_key, security_status, ocr_status, created_by)
-SELECT '30000000-0000-0000-0000-000000000201', '20000000-0000-0000-0000-000000000201', 'arrive-0001.pdf', 'application/pdf', 1, repeat('a', 64), 'demo/arrive-0001.pdf', 'CLEAN', 'COMPLETED', u.id
-FROM users u WHERE u.email = 'test-mail-office@sysgec.test'
-ON CONFLICT (id) DO NOTHING;
-
-UPDATE incoming_details
-SET scan_document_id = '30000000-0000-0000-0000-000000000201', scanned_at = now() - interval '1 day', scan_archived_at = now() - interval '1 day'
-WHERE correspondence_id = '20000000-0000-0000-0000-000000000201';
-
+-- Déposer le PDF de démonstration depuis le Bureau du courrier avant la ventilation.
+-- Seul le dépôt applicatif doit renseigner les références du scan.
 INSERT INTO correspondences (id, type, reference, subject, summary, letter_date, registered_at, priority, confidentiality, status, responsible_unit_id, created_by)
 SELECT '20000000-0000-0000-0000-000000000202', 'INCOMING', 'ARR-WF-0002', 'Transmission du rapport annuel', 'Courrier reçu pour suite à donner.', now() - interval '5 days', now() - interval '5 days', 'NORMAL', 'NORMAL', 'IN_PROGRESS', '10000000-0000-0000-0000-000000000003', u.id
 FROM users u WHERE u.email = 'test-mail-office@sysgec.test'
-ON CONFLICT (reference) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 INSERT INTO incoming_details (correspondence_id, external_reference, received_at, channel, scanned_at, scan_archived_at)
 VALUES ('20000000-0000-0000-0000-000000000202', 'EXT-WF-002', now() - interval '5 days', 'EMAIL', now() - interval '4 days', now() - interval '4 days')
@@ -85,7 +78,7 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO correspondences (id, type, reference, subject, summary, letter_date, registered_at, priority, confidentiality, status, created_by)
 SELECT '20000000-0000-0000-0000-000000000203', 'OUTGOING', 'DEP-WF-0001', 'Réponse à la demande de réunion', 'Brouillon modifiable avant validation.', now() - interval '1 day', now() - interval '1 day', 'NORMAL', 'NORMAL', 'DRAFT', u.id
 FROM users u WHERE u.email = 'test-mail-office@sysgec.test'
-ON CONFLICT (reference) DO NOTHING;
+ON CONFLICT DO NOTHING;
 INSERT INTO outgoing_details (correspondence_id, origin) VALUES ('20000000-0000-0000-0000-000000000203', 'REPLY') ON CONFLICT DO NOTHING;
 INSERT INTO document_versions (id, correspondence_id, version_number, kind, content_text, mime_type, created_by)
 SELECT '50000000-0000-0000-0000-000000000201', '20000000-0000-0000-0000-000000000203', 1, 'DRAFT', 'Projet de réponse à modifier avant validation.', 'text/plain', u.id
@@ -93,12 +86,12 @@ FROM users u WHERE u.email = 'test-mail-office@sysgec.test'
 ON CONFLICT (correspondence_id, version_number) DO NOTHING;
 
 INSERT INTO correspondences (id, type, reference, subject, summary, letter_date, registered_at, priority, confidentiality, status, created_by)
-SELECT '20000000-0000-0000-0000-000000000204', 'OUTGOING', 'DEP-WF-0002', 'Invitation institutionnelle', 'Document signé scanné et archivé, prêt à être enregistré.', now() - interval '3 days', now() - interval '3 days', 'HIGH', 'NORMAL', 'SIGNED', u.id
+SELECT '20000000-0000-0000-0000-000000000204', 'OUTGOING', 'DEP-WF-0002', 'Invitation institutionnelle', 'Projet à soumettre pour approbation puis signature.', now() - interval '3 days', now() - interval '3 days', 'HIGH', 'NORMAL', 'DRAFT', u.id
 FROM users u WHERE u.email = 'test-admin@sysgec.test'
-ON CONFLICT (reference) DO NOTHING;
+ON CONFLICT DO NOTHING;
 INSERT INTO outgoing_details (correspondence_id, origin) VALUES ('20000000-0000-0000-0000-000000000204', 'SPONTANEOUS') ON CONFLICT DO NOTHING;
-INSERT INTO document_versions (id, correspondence_id, version_number, kind, content_text, storage_key, mime_type, is_locked, scanned_at, archived_at, created_by)
-SELECT '50000000-0000-0000-0000-000000000202', '20000000-0000-0000-0000-000000000204', 1, 'SIGNED', 'Invitation signée.', 'demo/signe-0002.pdf', 'application/pdf', true, now() - interval '1 day', now() - interval '1 day', u.id
+INSERT INTO document_versions (id, correspondence_id, version_number, kind, content_text, mime_type, created_by)
+SELECT '50000000-0000-0000-0000-000000000202', '20000000-0000-0000-0000-000000000204', 1, 'DRAFT', 'Projet d’invitation à soumettre.', 'text/plain', u.id
 FROM users u WHERE u.email = 'test-admin@sysgec.test'
 ON CONFLICT (correspondence_id, version_number) DO NOTHING;
 

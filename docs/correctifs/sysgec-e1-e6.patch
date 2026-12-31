@@ -1,0 +1,1092 @@
+diff --git a/backend/app/main.py b/backend/app/main.py
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -1,5 +1,6 @@
+ import csv
+ import io
++import json
+ import logging
+ import uuid
+ from contextlib import asynccontextmanager
+@@ -39,6 +40,7 @@
+ from sqlalchemy.dialects.postgresql import insert as postgres_insert
+ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+ from sqlalchemy.ext.asyncio import AsyncSession
++from starlette.concurrency import run_in_threadpool
+ from starlette.middleware.trustedhost import TrustedHostMiddleware
+ 
+ from app.config import get_settings
+@@ -200,6 +202,8 @@
+     action: str,
+     resource_type: str,
+     resource_id: str | None = None,
++    *,
++    metadata: dict[str, str | None] | None = None,
+ ):
+     session.add(
+         AuditLog(
+@@ -207,6 +211,7 @@
+             action=action,
+             resource_type=resource_type,
+             resource_id=resource_id,
++            metadata_json=json.dumps(metadata, ensure_ascii=False) if metadata else None,
+         )
+     )
+ 
+@@ -714,6 +719,17 @@
+             raise HTTPException(status_code=403, detail="Accès au courrier entrant refusé")
+     result = await _incoming_response(session, correspondence)
+     result.can_handle = await _can_handle_incoming(session, user, actor, correspondence)
++    if (
++        RoleCode.ROUTING_AUTHORITY in user.roles
++        and correspondence.status == IncomingStatus.ASSIGNED
++    ):
++        result.needs_routing_repair = bool(
++            await session.scalar(
++                select(Correspondence.id).where(
++                    Correspondence.id == correspondence.id, _legacy_information()
++                )
++            )
++        )
+     result.can_create_reply = result.can_handle and correspondence.status in REPLY_CREATION_STATES
+     result.can_read_contributions = result.can_handle or await _has_responsibility(
+         session, user, actor, correspondence, include_completed=True
+@@ -865,6 +881,22 @@
+         or_(Assignment.assigned_user_id.is_(None), Assignment.assigned_user_id == actor.id),
+         Correspondence.type == CorrespondenceType.INCOMING,
+         Correspondence.confidentiality == ConfidentialityLevel.NORMAL,
++    )
++
++
++def _legacy_information() -> ColumnElement[bool]:
++    """Ancien dossier affecté pour information sans responsable pour action."""
++    return (
++        select(Assignment.id)
++        .where(
++            Assignment.correspondence_id == Correspondence.id,
++            Assignment.organizational_unit_id == Correspondence.responsible_unit_id,
++            Assignment.kind == AssignmentKind.RESPONSIBLE,
++            Assignment.status == AssignmentStatus.ACTIVE,
++            Assignment.purpose == AssignmentPurpose.INFORMATION,
++        )
++        .correlate(Correspondence)
++        .exists()
+     )
+ 
+ 
+@@ -897,7 +929,16 @@
+         cases.extend(
+             [
+                 (and_(registered_incoming, scanned), "SUBMIT_ROUTING"),
+-                (and_(incoming, current == IncomingStatus.PENDING_ROUTING), "ROUTING"),
++                (
++                    and_(
++                        incoming,
++                        or_(
++                            current == IncomingStatus.PENDING_ROUTING,
++                            and_(current == IncomingStatus.ASSIGNED, _legacy_information()),
++                        ),
++                    ),
++                    "ROUTING",
++                ),
+             ]
+         )
+     if _can_draft(user):
+@@ -945,7 +986,18 @@
+                             IncomingStatus.CLOSED_WITHOUT_REPLY,
+                         )
+                     ),
+-                    Correspondence.archive_status == "ACTIVE",
++                    or_(
++                        Correspondence.archive_status == "ACTIVE",
++                        and_(
++                            Correspondence.archive_status == "REOPENED",
++                            select(ArchiveRecord.id)
++                            .where(
++                                ArchiveRecord.correspondence_id == Correspondence.id,
++                                ArchiveRecord.reopened_at.is_not(None),
++                            )
++                            .exists(),
++                        ),
++                    ),
+                 ),
+                 "ARCHIVAL",
+             )
+@@ -1253,7 +1305,8 @@
+ ):
+     correspondence = await _locked_incoming(session, correspondence_id)
+     _check_version(correspondence, payload.expected_row_version)
+-    _check_status(correspondence, IncomingStatus.PENDING_ROUTING)
++    _check_status(correspondence, IncomingStatus.PENDING_ROUTING, IncomingStatus.ASSIGNED)
++    repair = correspondence.status == IncomingStatus.ASSIGNED
+     unit = await session.get(OrganizationalUnit, payload.organizational_unit_id)
+     if not unit or not unit.is_active:
+         raise HTTPException(status_code=400, detail="Entité responsable introuvable ou inactive")
+@@ -1273,10 +1326,31 @@
+             Assignment.status == AssignmentStatus.ACTIVE,
+         )
+     )
++    previous = list(active)
++    if repair:
++        if (
++            len(previous) != 1
++            or previous[0].purpose != AssignmentPurpose.INFORMATION
++            or previous[0].organizational_unit_id != correspondence.responsible_unit_id
++        ):
++            raise HTTPException(status_code=409, detail="Une affectation pour action existe déjà")
++        prior_unit = await session.get(OrganizationalUnit, previous[0].organizational_unit_id)
++        if prior_unit is None:
++            raise HTTPException(status_code=409, detail="Unité responsable introuvable")
++        await _ensure_routing_target(session, user, prior_unit, correspondence.id)
++        await audit(
++            session,
++            actor.id,
++            "INFORMATION_ASSIGNMENT_REPAIRED",
++            "correspondence",
++            str(correspondence.id),
++            metadata={"previous_assignment_id": str(previous[0].id)},
++        )
+     now = datetime.now(UTC)
+-    for assignment in active:
++    for assignment in previous:
+         assignment.status = AssignmentStatus.ENDED
+         assignment.ended_at = now
++    await session.flush()
+     correspondence.responsible_unit_id = unit.id
+     correspondence.due_at = payload.due_at
+     session.add(
+@@ -1303,7 +1377,7 @@
+     await _notify_recipients(
+         session,
+         recipients,
+-        "ASSIGNMENT",
++        "REASSIGNMENT" if repair else "ASSIGNMENT",
+         "Nouveau courrier affecté",
+         f"Le courrier {correspondence.reference} vous a été affecté.",
+         correspondence.id,
+@@ -1331,6 +1405,8 @@
+     session: AsyncSession = Depends(get_session),
+ ):
+     correspondence = await _locked_incoming(session, correspondence_id)
++    if payload.expected_row_version is not None:
++        _check_version(correspondence, payload.expected_row_version)
+     _check_status(
+         correspondence,
+         IncomingStatus.PENDING_ROUTING,
+@@ -1349,6 +1425,18 @@
+                 detail="L’utilisateur destinataire doit appartenir à l’entité destinataire",
+             )
+     actor = await _actor(session, user)
++    duplicate = await session.scalar(
++        select(Assignment.id).where(
++            Assignment.correspondence_id == correspondence.id,
++            Assignment.kind == AssignmentKind.COPY,
++            Assignment.status == AssignmentStatus.ACTIVE,
++            Assignment.organizational_unit_id == unit.id,
++            Assignment.assigned_user_id == payload.assigned_user_id,
++            Assignment.purpose == AssignmentPurpose(payload.purpose),
++        )
++    )
++    if duplicate:
++        raise HTTPException(status_code=409, detail="Copie déjà transmise à ce destinataire")
+     assignment = Assignment(
+         correspondence_id=correspondence.id,
+         organizational_unit_id=unit.id,
+@@ -2309,6 +2397,7 @@
+         require_role(RoleCode.MAIL_OFFICE, detail="Habilitation d’archivage insuffisante")
+     ),
+     session: AsyncSession = Depends(get_session),
++    storage=Depends(get_storage),
+ ):
+     correspondence = await session.scalar(
+         select(Correspondence).where(Correspondence.id == correspondence_id).with_for_update()
+@@ -2323,7 +2412,33 @@
+         raise HTTPException(status_code=409, detail="Le courrier doit être clôturé avant archivage")
+     if correspondence.archive_status == "ARCHIVED":
+         raise HTTPException(status_code=409, detail="Courrier déjà archivé")
++    record = await session.scalar(
++        select(ArchiveRecord)
++        .where(ArchiveRecord.correspondence_id == correspondence_id)
++        .with_for_update()
++    )
++    if (record is not None) != (correspondence.archive_status == "REOPENED") or (
++        record and not record.reopened_at
++    ):
++        raise HTTPException(status_code=409, detail="État de l’archive incohérent")
+     final_document_id = payload.final_document_id
++    metadata = {}
++    if record and record.final_document_id:
++        if final_document_id and final_document_id != record.final_document_id:
++            raise HTTPException(status_code=409, detail="Le document définitif est conservé")
++        final_document_id = record.final_document_id
++    if final_document_id is None and correspondence.type == CorrespondenceType.INCOMING:
++        details = await session.scalar(
++            select(IncomingDetails).where(IncomingDetails.correspondence_id == correspondence_id)
++        )
++        if details and (details.scan_document_id or details.scan_archived_at):
++            if not details.scan_archived_at or not details.scan_document_id:
++                raise HTTPException(status_code=409, detail="Scan d’origine incomplet")
++            final_document_id = details.scan_document_id
++        elif not payload.missing_document_reason:
++            raise HTTPException(status_code=409, detail="Justifiez l’absence de pièce définitive")
++        else:
++            metadata["missing_document_reason"] = payload.missing_document_reason
+     if final_document_id is None and correspondence.type == CorrespondenceType.OUTGOING:
+         final_document_id = await session.scalar(
+             select(DocumentVersion.document_id)
+@@ -2353,16 +2468,40 @@
+                     status_code=409,
+                     detail="Le document final doit être lié à une version signée verrouillée",
+                 )
++        if correspondence.type == CorrespondenceType.INCOMING:
++            try:
++                content = await run_in_threadpool(storage.get, document.storage_key)
++            except Exception as exc:
++                raise HTTPException(status_code=503, detail="Scan inaccessible") from exc
++            if len(content) != document.size_bytes or sha256(content) != document.sha256:
++                raise HTTPException(status_code=409, detail="Intégrité du scan non confirmée")
+     actor = await _actor(session, user)
+     correspondence.archive_status = "ARCHIVED"
+-    record = ArchiveRecord(
+-        correspondence_id=correspondence.id,
+-        retention_rule=payload.retention_rule,
+-        physical_location=payload.physical_location,
+-        final_document_id=final_document_id,
+-        created_by=actor.id,
+-    )
+-    session.add(record)
++    if record:
++        metadata.update(
++            {
++                "previous_archived_at": record.archived_at.isoformat(),
++                "previous_created_by": str(record.created_by),
++                "previous_retention_rule": record.retention_rule,
++                "previous_physical_location": record.physical_location,
++                "previous_final_document_id": str(record.final_document_id)
++                if record.final_document_id
++                else None,
++                "reopened_at": record.reopened_at.isoformat(),
++                "reopened_reason": record.reopened_reason,
++            }
++        )
++        record.archived_at = datetime.now(UTC)
++        record.reopened_at = None
++        record.reopened_reason = None
++    else:
++        record = ArchiveRecord(correspondence_id=correspondence.id)
++        session.add(record)
++    record.created_by = actor.id
++    record.final_document_id = final_document_id
++    record.retention_rule = payload.retention_rule
++    if payload.physical_location is not None:
++        record.physical_location = payload.physical_location
+     record_event(session, correspondence, actor, "CORRESPONDENCE_ARCHIVED")
+     await audit(
+         session,
+@@ -2370,6 +2509,7 @@
+         "CORRESPONDENCE_ARCHIVED",
+         "correspondence",
+         str(correspondence.id),
++        metadata=metadata,
+     )
+     await session.commit()
+     await session.refresh(record)
+@@ -2548,12 +2688,18 @@
+     ),
+     session: AsyncSession = Depends(get_session),
+ ):
++    correspondence = await session.scalar(
++        select(Correspondence).where(Correspondence.id == correspondence_id).with_for_update()
++    )
+     record = await session.scalar(
+-        select(ArchiveRecord).where(ArchiveRecord.correspondence_id == correspondence_id)
+-    )
+-    correspondence = await session.get(Correspondence, correspondence_id)
++        select(ArchiveRecord)
++        .where(ArchiveRecord.correspondence_id == correspondence_id)
++        .with_for_update()
++    )
+     if not record or not correspondence:
+         raise HTTPException(status_code=404, detail="Archive introuvable")
++    if correspondence.archive_status != "ARCHIVED" or record.reopened_at:
++        raise HTTPException(status_code=409, detail="L’archive n’est pas fermée")
+     actor = await _actor(session, user)
+     record.reopened_at = datetime.now(UTC)
+     record.reopened_reason = payload.reason
+@@ -2694,11 +2840,20 @@
+ ):
+     correspondence = await _locked_outgoing(session, correspondence_id)
+     actor = await _outgoing_writer(session, user, correspondence, "OUTGOING_VERSION_DENIED")
++    previous = await _outgoing_version(session, correspondence.id)
++    if previous.is_locked or previous.kind == DocumentVersionKind.SIGNED:
++        await audit(
++            session,
++            actor.id,
++            "LOCKED_VERSION_CHANGE_DENIED",
++            "correspondence",
++            str(correspondence.id),
++            metadata={"version_id": str(previous.id), "reason": "LOCKED_VERSION"},
++        )
++        await session.commit()
++        raise HTTPException(status_code=409, detail="La version courante est verrouillée")
+     _check_version(correspondence, payload.expected_row_version)
+     _check_status(correspondence, IncomingStatus.DRAFT, IncomingStatus.RETURNED)
+-    previous = await _outgoing_version(session, correspondence.id)
+-    if previous.is_locked:
+-        raise HTTPException(status_code=409, detail="La version courante est verrouillée")
+     version = DocumentVersion(
+         correspondence_id=correspondence.id,
+         version_number=previous.version_number + 1,
+diff --git a/backend/app/schemas.py b/backend/app/schemas.py
+--- a/backend/app/schemas.py
++++ b/backend/app/schemas.py
+@@ -130,6 +130,7 @@
+     linked_reply_numbers: list[str] = Field(default_factory=list)
+     closing_reply_numbers: list[str] = Field(default_factory=list)
+     can_handle: bool = False
++    needs_routing_repair: bool = False
+     can_read_contributions: bool = False
+     can_create_reply: bool = False
+     sender: PartyResponse
+@@ -193,10 +194,11 @@
+     organizational_unit_id: uuid.UUID
+     assigned_user_id: uuid.UUID | None = None
+     due_at: datetime | None = None
+-    purpose: str = Field(default="ACTION", pattern="^(INFORMATION|ACTION)$")
++    purpose: Literal["ACTION"] = "ACTION"
+ 
+ 
+ class CopyAssignmentCommand(BaseModel):
++    expected_row_version: int | None = Field(default=None, ge=1)
+     organizational_unit_id: uuid.UUID
+     assigned_user_id: uuid.UUID | None = None
+     due_at: datetime | None = None
+@@ -243,7 +245,7 @@
+ 
+ 
+ class CloseWithoutReplyCommand(TransitionCommand):
+-    reason: str = Field(min_length=1, max_length=2000)
++    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+ 
+ 
+ class ReplyNumberCommand(TransitionCommand):
+@@ -309,13 +311,17 @@
+ 
+ 
+ class ArchiveCommand(BaseModel):
++    missing_document_reason: (
++        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
++        | None
++    ) = None
+     retention_rule: str = Field(min_length=1, max_length=200)
+     physical_location: str | None = Field(default=None, max_length=300)
+     final_document_id: uuid.UUID | None = None
+ 
+ 
+ class ReopenCommand(BaseModel):
+-    reason: str = Field(min_length=1, max_length=2000)
++    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+ 
+ 
+ class ArchiveResponse(BaseModel):
+diff --git a/backend/tests/test_archive_scan.py b/backend/tests/test_archive_scan.py
+--- a/backend/tests/test_archive_scan.py
++++ b/backend/tests/test_archive_scan.py
+@@ -38,9 +38,13 @@
+     pdf = b"%PDF-1.4\n"
+     files = {"file": ("scan.pdf", pdf, "application/pdf")}
+     assert (await client.post(url, files=files)).status_code == 409
++    path = f"/api/v1/correspondences/{incoming_id}/archive"
++    for extra, status in [({}, 409), ({"missing_document_reason": "  "}, 422)]:
++        result = await client.post(path, json={"retention_rule": "Démonstration", **extra})
++        assert result.status_code == status
+     archived = await client.post(
+         f"/api/v1/correspondences/{incoming_id}/archive",
+-        json={"retention_rule": "Démonstration"},
++        json={"retention_rule": "Démonstration", "missing_document_reason": "Reprise papier"},
+     )
+     assert archived.status_code == 200
+     assert (await client.get("/api/v1/archive")).json()[0]["can_add_final_scan"] is True
+diff --git a/backend/tests/test_incoming_contract.py b/backend/tests/test_incoming_contract.py
+new file mode 100644
+--- /dev/null
++++ b/backend/tests/test_incoming_contract.py
+@@ -0,0 +1,107 @@
++from contextlib import asynccontextmanager
++from datetime import UTC, datetime
++from uuid import UUID
++
++import pytest
++from app.db import get_session
++from app.main import app
++from app.models import (
++    Assignment,
++    AssignmentKind,
++    AssignmentPurpose,
++    AssignmentStatus,
++    AuditLog,
++    ConfidentialityLevel,
++    Correspondence,
++    IncomingStatus,
++    OrganizationalUnit,
++    Priority,
++)
++from app.schemas import UserContext
++from app.security import current_user
++from sqlalchemy import select
++
++pytestmark = pytest.mark.asyncio
++
++
++def incoming():
++    return {
++        "subject": "Essai",
++        "received_at": datetime.now(UTC).isoformat(),
++        "sender": {"name": "Service"},
++    }
++
++
++@pytest.mark.parametrize("priority", list(Priority))
++@pytest.mark.parametrize("level", list(ConfidentialityLevel))
++async def test_entry_preserves_priority_and_confidentiality(client, priority, level):
++    response = await client.post(
++        "/api/v1/incoming", json={**incoming(), "priority": priority, "confidentiality": level}
++    )
++    assert response.status_code == 201
++    item = await client.get("/api/v1/correspondences/" + response.json()["id"])
++    assert item.status_code == 200
++    assert (item.json()["priority"], item.json()["confidentiality"]) == (priority, level)
++
++
++async def test_repair_information_requires_authority_and_preserves_single_owner(client):
++    item = (await client.post("/api/v1/incoming", json=incoming())).json()
++    cid = UUID(item["id"])
++    path = f"/api/v1/correspondences/{cid}"
++    session = asynccontextmanager(app.dependency_overrides[get_session])
++    async with session() as db:
++        unit = await db.scalar(select(OrganizationalUnit.id))
++        other = OrganizationalUnit(code="OTHER", name="Autre unité")
++        db.add(other)
++        await db.flush()
++        row = await db.get(Correspondence, cid)
++        row.status = IncomingStatus.ASSIGNED
++        row.responsible_unit_id = unit
++        previous = Assignment(
++            correspondence_id=cid,
++            organizational_unit_id=unit,
++            kind=AssignmentKind.RESPONSIBLE,
++            purpose=AssignmentPurpose.INFORMATION,
++        )
++        db.add(previous)
++        await db.commit()
++
++    def identity(role, scope):
++        async def current():
++            return UserContext(subject="subject-1", roles=[role], unit_ids=[scope])
++
++        app.dependency_overrides[current_user] = current
++
++    payload = {"expected_row_version": 1, "organizational_unit_id": str(unit)}
++    identity("CASE_OFFICER", unit)
++    assert (await client.post(path + "/assign", json=payload)).status_code == 403
++    identity("ROUTING_AUTHORITY", other.id)
++    assert (
++        await client.post(
++            path + "/assign", json={**payload, "organizational_unit_id": str(other.id)}
++        )
++    ).status_code == 403
++    identity("ROUTING_AUTHORITY", unit)
++    assert (await client.get(path)).json()["needs_routing_repair"]
++    assert (await client.get("/api/v1/tasks/me")).json()[0]["kind"] == "ROUTING"
++    assert (await client.post(path + "/assign", json=payload)).status_code == 200
++    assert not (await client.get(path)).json()["needs_routing_repair"]
++    assert (await client.get("/api/v1/tasks/me")).json() == []
++    assert (
++        await client.post(path + "/assign", json={**payload, "expected_row_version": 2})
++    ).status_code == 409
++    async with session() as db:
++        old = await db.get(Assignment, previous.id)
++        assert old.ended_at and old.status == AssignmentStatus.ENDED
++        [active] = (
++            await db.scalars(select(Assignment).filter_by(status=AssignmentStatus.ACTIVE))
++        ).all()
++        assert (
++            active.kind == AssignmentKind.RESPONSIBLE and active.purpose == AssignmentPurpose.ACTION
++        )
++        [repair] = (
++            await db.scalars(select(AuditLog).filter_by(action="INFORMATION_ASSIGNMENT_REPAIRED"))
++        ).all()
++        assert repair.resource_id == str(cid) and str(old.id) in repair.metadata_json
++    identity("CASE_OFFICER", unit)
++    assert (await client.post(path + "/start", json={"expected_row_version": 2})).status_code == 200
+diff --git a/backend/tests/test_phase1.py b/backend/tests/test_phase1.py
+--- a/backend/tests/test_phase1.py
++++ b/backend/tests/test_phase1.py
+@@ -1,8 +1,21 @@
++import json
+ import uuid
++from contextlib import asynccontextmanager
+ from datetime import UTC, datetime
++from hashlib import sha256
+ 
+ import pytest
+-from app.models import Base, Document, DocumentSecurityStatus, OcrStatus
++from app.db import get_session
++from app.document_services import get_storage
++from app.models import (
++    ArchiveRecord,
++    AuditLog,
++    Base,
++    Document,
++    DocumentSecurityStatus,
++    DocumentVersion,
++    OcrStatus,
++)
+ from app.schemas import UserContext
+ from app.security import current_user
+ from sqlalchemy import create_engine, select
+@@ -134,6 +147,8 @@
+ async def test_routing_assignment_processing_and_motivated_closure(client):
+     from app.main import app
+ 
++    office = app.dependency_overrides[current_user]
++    pdf = sample_pdf()
+     incoming = await client.post(
+         "/api/v1/incoming",
+         json={
+@@ -149,7 +164,7 @@
+     unit_id = unit.json()["id"]
+     scanned = await client.post(
+         f"/api/v1/correspondences/{correspondence['id']}/documents",
+-        files={"file": ("courrier.pdf", b"%PDF-1.4\n", "application/pdf")},
++        files={"file": ("courrier.pdf", pdf, "application/pdf")},
+     )
+     assert scanned.status_code == 201
+     archived_scan = await client.post(
+@@ -167,6 +182,14 @@
+         json={"expected_row_version": 1},
+     )
+     assert submitted.status_code == 200
++    path = f"/api/v1/correspondences/{correspondence['id']}"
++    copy = {"expected_row_version": 2, "organizational_unit_id": unit_id, "purpose": "INFORMATION"}
++    assert (await client.post(path + "/assign", json=copy)).status_code == 422
++    assert (await client.post(path + "/assign-copy", json=copy)).status_code == 201
++    assert (await client.post(path + "/assign-copy", json=copy)).status_code == 409
++    pending = (await client.get(path)).json()
++    assert (pending["status"], pending["row_version"]) == ("PENDING_ROUTING", 2)
++    assert (await client.get("/api/v1/tasks/me")).json()[0]["kind"] == "ROUTING"
+     assigned = await client.post(
+         f"/api/v1/correspondences/{correspondence['id']}/assign",
+         json={"expected_row_version": 2, "organizational_unit_id": unit_id},
+@@ -196,14 +219,26 @@
+         json={"text": "Analyser le courrier et proposer une suite."},
+     )
+     assert instruction.status_code == 201
++    for reason in ["", "   ", "\t\n\u00a0"]:
++        invalid = await client.post(
++            path + "/close-without-reply", json={"expected_row_version": 4, "reason": reason}
++        )
++        assert invalid.status_code == 422
++    unchanged = (await client.get(path)).json()
++    assert (unchanged["status"], unchanged["row_version"], unchanged["closure_reason"]) == (
++        "IN_PROGRESS",
++        4,
++        None,
++    )
+     closed = await client.post(
+         f"/api/v1/correspondences/{correspondence['id']}/close-without-reply",
+         json={
+             "expected_row_version": 4,
+-            "reason": "Information seulement, aucune réponse requise.",
++            "reason": "  Information seulement, aucune réponse requise.  ",
+         },
+     )
+     assert closed.status_code == 200
++    assert closed.json()["closure_reason"] == "Information seulement, aucune réponse requise."
+     assert closed.json()["status"] == "CLOSED_WITHOUT_REPLY"
+     assert (await client.get("/api/v1/tasks/me")).json() == []
+ 
+@@ -226,6 +261,22 @@
+ 
+     app.dependency_overrides[current_user] = other_unit_manager
+     assert (await client.get(history_url)).status_code == 403
++    app.dependency_overrides[current_user] = office
++    storage = app.dependency_overrides[get_storage]()
++    [key] = storage.objects
++    original = storage.objects.pop(key)
++    data = {"retention_rule": "10 ans"}
++    assert (await client.post(path + "/archive", json=data)).status_code == 503
++    storage.objects[key] = (b"x" * len(pdf), "application/pdf")
++    assert (await client.post(path + "/archive", json=data)).status_code == 409
++    storage.objects[key] = original
++    assert (await client.post(path + "/archive", json=data)).status_code == 200
++    [archive] = (await client.get("/api/v1/archive")).json()
++    assert archive["final_document_id"] == scanned.json()["id"]
++    result = await client.get(f"/api/v1/archive/{correspondence['id']}/document")
++    assert result.status_code == 200
++    assert sha256(result.content).hexdigest() == scanned.json()["sha256"]
++    assert result.content == pdf
+ 
+ 
+ @pytest.mark.asyncio
+@@ -380,6 +431,41 @@
+     assert (await client.get("/api/v1/outgoing?signature_only=true")).json() == []
+ 
+     app.dependency_overrides[current_user] = writer
++
++    async def versions():
++        async with asynccontextmanager(app.dependency_overrides[get_session])() as db:
++            return (
++                await db.execute(
++                    select(
++                        DocumentVersion.id,
++                        DocumentVersion.is_locked,
++                        DocumentVersion.document_id,
++                        Document.sha256,
++                    )
++                    .outerjoin(Document, Document.id == DocumentVersion.document_id)
++                    .order_by(DocumentVersion.version_number)
++                )
++            ).all()
++
++    before = await versions()
++    denied = await client.post(
++        f"/api/v1/outgoing/{outgoing_id}/versions",
++        json={
++            "expected_row_version": signed.json()["row_version"],
++            "content_text": "Texte exclu du journal",
++        },
++    )
++    assert denied.status_code == 409 and before == await versions()
++    assert before[-1][1:] == (True, uuid.UUID(scan.json()["id"]), sha256(signed_pdf).hexdigest())
++    async with asynccontextmanager(app.dependency_overrides[get_session])() as db:
++        [entry] = (
++            await db.scalars(select(AuditLog).filter_by(action="LOCKED_VERSION_CHANGE_DENIED"))
++        ).all()
++        assert entry.actor_user_id and entry.created_at and entry.resource_id == outgoing_id
++        assert json.loads(entry.metadata_json) == {
++            "version_id": str(before[-1][0]),
++            "reason": "LOCKED_VERSION",
++        }
+     registered = await client.post(
+         f"/api/v1/outgoing/{outgoing_id}/register",
+         json={"expected_row_version": signed.json()["row_version"]},
+@@ -421,12 +507,36 @@
+         return UserContext(subject="subject-1", roles=["FUNCTIONAL_ADMIN"])
+ 
+     app.dependency_overrides[current_user] = functional_admin
+-    reopened = await client.post(
+-        f"/api/v1/correspondences/{outgoing_id}/archive/reopen",
+-        json={"reason": "Contrôle complémentaire demandé par la direction."},
+-    )
+-    assert reopened.status_code == 200
+-    assert reopened.json()["reopened_reason"].startswith("Contrôle")
++    path = f"/api/v1/correspondences/{outgoing_id}/archive"
++    assert (await client.post(path + "/reopen", json={"reason": "  \n"})).status_code == 422
++    reasons = ["Contrôle complémentaire demandé par la direction.", "Vérification finale"]
++    for reason in reasons:
++        app.dependency_overrides[current_user] = functional_admin
++        payload = {"reason": "  " + reason + "  "}
++        reopened = await client.post(path + "/reopen", json=payload)
++        assert reopened.status_code == 200 and reopened.json()["reopened_reason"] == reason
++        assert (await client.post(path + "/reopen", json=payload)).status_code == 409
++        app.dependency_overrides[current_user] = writer
++        tasks = (await client.get("/api/v1/tasks/me")).json()
++        [task] = [t for t in tasks if t["correspondence_id"] == outgoing_id]
++        assert task["kind"] == "ARCHIVAL" and task["correspondence_id"] == outgoing_id
++        rule = {"retention_rule": "10 ans"}
++        replace = await client.post(path, json={**rule, "final_document_id": str(uuid.uuid4())})
++        assert replace.status_code == 409
++        again = await client.post(path, json=rule)
++        assert again.status_code == 200 and again.json()["reopened_at"] is None
++        assert again.json()["physical_location"] == "MAG-01"
++        assert (await client.post(path, json=rule)).status_code == 409
++        assert (await client.get(f"/api/v1/archive/{outgoing_id}/document")).content == signed_pdf
++    async with asynccontextmanager(app.dependency_overrides[get_session])() as db:
++        [record] = (await db.scalars(select(ArchiveRecord))).all()
++        assert str(record.final_document_id) == scan.json()["id"]
++        logs = await db.scalars(
++            select(AuditLog.metadata_json).filter_by(action="CORRESPONDENCE_ARCHIVED")
++        )
++        assert sorted(json.loads(meta)["reopened_reason"] for meta in logs if meta) == sorted(
++            reasons
++        )
+ 
+ 
+ @pytest.mark.asyncio
+diff --git a/backend/tests/test_profile_permissions.py b/backend/tests/test_profile_permissions.py
+--- a/backend/tests/test_profile_permissions.py
++++ b/backend/tests/test_profile_permissions.py
+@@ -166,7 +166,8 @@
+             item.confidentiality = level
+             await session.commit()
+         archive = await client.post(
+-            f"{API}/correspondences/{identifier}/archive", json={"retention_rule": "Recette"}
++            f"{API}/correspondences/{identifier}/archive",
++            json={"retention_rule": "Recette", "missing_document_reason": "Fonds papier"},
+         )
+         assert archive.status_code == 200
+         assert (
+diff --git a/backend/tests/test_reply_attachment.py b/backend/tests/test_reply_attachment.py
+--- a/backend/tests/test_reply_attachment.py
++++ b/backend/tests/test_reply_attachment.py
+@@ -396,7 +396,12 @@
+     assert (await client.post(f"{url}/archive", json={"retention_rule": "Démo"})).status_code == 403
+     app.dependency_overrides[current_user] = mail_office
+     assert (await client.post(close_url, json=close_payload)).status_code == 409
+-    assert (await client.post(f"{url}/archive", json={"retention_rule": "Démo"})).status_code == 200
++    assert (
++        await client.post(
++            f"{url}/archive",
++            json={"retention_rule": "Démo", "missing_document_reason": "Reprise historique"},
++        )
++    ).status_code == 200
+     assert await incoming_tasks() == []
+     async with asynccontextmanager(app.dependency_overrides[get_session])() as session:
+         actions = set(await session.scalars(select(AuditLog.action)))
+diff --git a/backend/tests/test_transactional_workflow.py b/backend/tests/test_transactional_workflow.py
+--- a/backend/tests/test_transactional_workflow.py
++++ b/backend/tests/test_transactional_workflow.py
+@@ -275,7 +275,7 @@
+         await engine.dispose()
+ 
+ 
+-async def race(api, factory, subjects, requests):
++async def race(api, factory, subjects, requests, *, roles=None):
+     barrier = asyncio.Barrier(len(requests))
+     pids = set()
+ 
+@@ -288,7 +288,7 @@
+     async def identity(request: Request):
+         return UserContext(
+             subject=subjects[int(request.headers["x-test-actor"])],
+-            roles=["MAIL_OFFICE", "ROUTING_AUTHORITY"],
++            roles=roles or ["MAIL_OFFICE", "ROUTING_AUTHORITY"],
+         )
+ 
+     with pytest.MonkeyPatch.context() as patch:
+@@ -434,3 +434,29 @@
+     assert (after["to_dispatch"], after["sent"]) == (0, 1)
+     assert after["by_unit"][0]["sent"] == 1
+     assert after["average_dispatch_days"] >= 0
++
++
++@pytest.mark.asyncio
++async def test_postgres_parallel_reopening_and_rearchiving(postgres_client):
++    api, factory, subjects, _ = postgres_client
++    identifier = await make_signed(api)
++    async with factory.begin() as session:
++        item = await session.get(Correspondence, UUID(identifier))
++        item.status = IncomingStatus.CLOSED
++    path = f"/api/v1/correspondences/{identifier}/archive"
++    rule = {"retention_rule": "10 ans"}
++    assert (await api.post(path, json=rule)).status_code == 200
++    for suffix, body, role in [
++        ("/reopen", {"reason": "Contrôle"}, "FUNCTIONAL_ADMIN"),
++        ("", rule, "MAIL_OFFICE"),
++    ]:
++        attempts = [(path + suffix, body, i) for i in range(2)]
++        responses = await race(api, factory, subjects, attempts, roles=[role])
++        assert sorted(r.status_code for r in responses) == [200, 409]
++    async with factory() as session:
++        events = await session.scalars(
++            select(WorkflowEvent.action).filter_by(correspondence_id=UUID(identifier))
++        )
++        actions = list(events)
++        assert actions.count("ARCHIVE_REOPENED") == 1
++        assert actions.count("CORRESPONDENCE_ARCHIVED") == 2
+diff --git a/frontend/app/registre/[id]/page.tsx b/frontend/app/registre/[id]/page.tsx
+--- a/frontend/app/registre/[id]/page.tsx
++++ b/frontend/app/registre/[id]/page.tsx
+@@ -51,6 +51,11 @@
+         && item && ["CLOSED_WITH_REPLY", "CLOSED_WITHOUT_REPLY", "CLOSED"].includes(item.status)
+         && item.archive_status !== "ARCHIVED" && (
+         <WorkflowForm {...props} command="archive" label="Archiver le courrier">
++          {item.archive_status === "REOPENED" && <p>La pièce définitive existante sera conservée.</p>}
++          {hasScan && item.archive_status !== "REOPENED" && <p>Le scan d’origine sera conservé comme pièce définitive.</p>}
++          {!hasScan && <label>Motif exceptionnel en l’absence de pièce définitive
++            <textarea name="missing_document_reason" required={item.archive_status !== "REOPENED"} maxLength={500} />
++          </label>}
+           <label>Règle de conservation<input name="retention_rule" required maxLength={200} /></label>
+         </WorkflowForm>
+       )}
+@@ -68,9 +73,11 @@
+         </WorkflowForm>
+       )}
+       {route && item?.status === "REGISTERED" && hasScan && <WorkflowForm {...props} command="submit-routing" label="Transmettre à la ventilation"/>}
+-      {route && item?.status === "PENDING_ROUTING" && <WorkflowForm {...props} command="assign" label="Ventiler le courrier">
+-        <label>Structure destinataire<select required name="organizational_unit_id" defaultValue=""><option value="">Choisir une structure</option>{units.data?.filter(u=>u.parent_id===user?.organizational_unit_id).map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label>
+-        <label>Objet de la transmission<select name="purpose"><option value="ACTION">Pour suite à donner</option><option value="INFORMATION">Pour information</option></select></label>
++      {route && (item?.status === "PENDING_ROUTING" || item?.needs_routing_repair) && <WorkflowForm {...props} command="assign" label={item.needs_routing_repair ? "Régulariser pour action" : "Ventiler le courrier"}>
++        {item.needs_routing_repair && <p>Cette ancienne affectation pour information est sans responsable pour action. Désignez une structure responsable.</p>}
++        <label>Structure destinataire<select required name="organizational_unit_id" defaultValue=""><option value="">Choisir une structure</option>{units.data?.filter(u=>u.id===user?.organizational_unit_id || u.parent_id===user?.organizational_unit_id).map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label>
++        {!item.needs_routing_repair && <p>Une copie laisse la ventilation ouverte. Désignez ensuite un responsable pour action.</p>}
++        <label>Objet de la transmission<select name="purpose"><option value="ACTION">Pour suite à donner</option>{!item.needs_routing_repair && <option value="INFORMATION">Pour information (copie)</option>}</select></label>
+       </WorkflowForm>}
+       {user?.roles.includes("MAIL_OFFICE") && item?.status === "PENDING_REPLY" && !!item.closing_reply_numbers?.length && (
+         <WorkflowForm {...props} command="close-with-reply" label="Clôturer avec réponse">
+diff --git a/frontend/app/registre/nouveau/page.tsx b/frontend/app/registre/nouveau/page.tsx
+--- a/frontend/app/registre/nouveau/page.tsx
++++ b/frontend/app/registre/nouveau/page.tsx
+@@ -67,8 +67,8 @@
+         <label>Référence externe<input name="external_reference" maxLength={200} /></label>
+         <label>Date de réception<input name="received_at" type="datetime-local" required /></label>
+         <label>Canal<select name="channel" defaultValue="COURRIER"><option>COURRIER</option><option>EMAIL</option><option>DEPOT</option><option>AUTRE</option></select></label>
+-        <label>Priorité<select name="priority" defaultValue="NORMAL"><option value="LOW">Faible</option><option value="NORMAL">Normale</option><option value="HIGH">Haute</option><option value="URGENT">Urgente</option></select></label>
+-        <label>Confidentialité<select name="confidentiality" defaultValue="NORMAL"><option value="NORMAL">Normale</option><option value="SENSITIVE">Sensible</option><option value="RESTRICTED">Restreinte</option><option value="SECRET">Secrète</option></select></label>
++        <label>Priorité<select name="priority" defaultValue="NORMAL"><option value="NORMAL">Normale</option><option value="HIGH">Haute</option><option value="URGENT">Urgente</option></select></label>
++        <label>Confidentialité<select name="confidentiality" defaultValue="NORMAL"><option value="NORMAL">Normale</option><option value="RESTRICTED">Restreinte</option><option value="CONFIDENTIAL">Confidentielle</option><option value="HIGHLY_CONFIDENTIAL">Hautement confidentielle</option></select></label>
+         <label>Expéditeur<input name="sender_name" required maxLength={300} /></label>
+         <label>Organisation de l’expéditeur<input name="sender_organization" maxLength={300} /></label>
+       </div>
+diff --git a/frontend/components/workflow-form.tsx b/frontend/components/workflow-form.tsx
+--- a/frontend/components/workflow-form.tsx
++++ b/frontend/components/workflow-form.tsx
+@@ -24,6 +24,15 @@
+     for (const key of ["organizational_unit_id", "purpose", "reason", "comment", "official_number", "proof_reference", "retention_rule"]) {
+       if (data.has(key)) body[key] = data.get(key);
+     }
++    if (typeof body.reason === "string") {
++      body.reason = body.reason.trim();
++      if (!body.reason) redirect(page + "?error=motif");
++    }
++    const justification = data.get("missing_document_reason");
++    if (command === "archive" && typeof justification === "string" && justification.trim()) {
++      body.missing_document_reason = justification.trim();
++    }
++    const operation = command === "assign" && body.purpose === "INFORMATION" ? "assign-copy" : command;
+     if (contribution) {
+       const text = data.get("response_text");
+       if (typeof text !== "string" || !text.trim() || text.trim().length > 20000) {
+@@ -70,7 +79,7 @@
+     let response: Response;
+     try {
+       const resource = command === "scan-archive" ? "incoming/" : outgoing && command !== "archive" ? "outgoing/" : "correspondences/";
+-      response = await fetch(base + resource + id + "/" + command, {
++      response = await fetch(base + resource + id + "/" + operation, {
+         method:"POST", headers:{...headers, "Content-Type":"application/json"}, body:JSON.stringify(body),
+       });
+     } catch (error) {
+@@ -87,6 +96,7 @@
+     if (command === "attach-reply" && response.status === 404) {
+       redirect(page + "?error=reply");
+     }
++    if (operation === "assign-copy" && response.ok) redirect(page + "?ok=copie");
+     if (contribution && response.ok) redirect("/bannettes?contribution=transmise");
+     if (outgoing && response.ok && command === "close") {
+       redirect(`/sortant?ouvrir=1&courrier=${encodeURIComponent(id)}&ok=cloture`);
+@@ -107,6 +117,8 @@
+ }
+ 
+ export function WorkflowNotice({error,ok}: {error?:string; ok?:string}) {
++  if (error === "motif") return <p role="alert">Saisissez un motif valable.</p>;
++  if (ok === "copie") return <p role="status">Copie transmise. Désignez maintenant un responsable pour action.</p>;
+   if (error === "contribution-fields") return <p role="alert">Choisissez une unité et saisissez la demande (10 000 caractères au plus).</p>;
+   if (error === "contribution-date") return <p role="alert">Saisissez une date d’échéance valide.</p>;
+   if (error === "contribution-unit") return <p role="alert">Cette unité contributrice est indisponible. Choisissez une unité active.</p>;
+diff --git a/frontend/lib/api.ts b/frontend/lib/api.ts
+--- a/frontend/lib/api.ts
++++ b/frontend/lib/api.ts
+@@ -19,6 +19,7 @@
+   linked_reply_numbers?: string[];
+   closing_reply_numbers?: string[];
+   can_handle?: boolean;
++  needs_routing_repair?: boolean;
+   can_read_contributions?: boolean;
+   can_create_reply?: boolean;
+   sender: { contact: { name: string; organization: string | null; email: string | null } };
+diff --git a/frontend/tests/e2e/incoming.spec.ts b/frontend/tests/e2e/incoming.spec.ts
+new file mode 100644
+--- /dev/null
++++ b/frontend/tests/e2e/incoming.spec.ts
+@@ -0,0 +1,104 @@
++import { createHash } from "node:crypto";
++import { createServer } from "node:http";
++import { once } from "node:events";
++import { expect, test } from "@playwright/test";
++import { EncryptJWT } from "jose";
++
++// Le serveur Next de recette et cette doublure locale utilisent une clé jetable commune.
++test.use({ trace: "off", screenshot: "off", video: "off" });
++test("arrivée, copie, régularisation et classement dans le navigateur", async ({ page, baseURL }) => {
++  const api = process.env.SYSGEC_INTERNAL_API_URL;
++  const secret = process.env.PLAYWRIGHT_INCOMING_SECRET;
++  test.skip(!secret, "Serveur Next isolé avec une session fictive requis");
++  if (!secret || secret !== process.env.SYSGEC_SESSION_SECRET || secret.length < 32 ||
++      !baseURL?.startsWith("http://127.0.0.1:") || !api?.match(/^http:\/\/127\.0\.0\.1:\d+$/)) {
++    throw new Error("Configuration de recette isolée incorrecte");
++  }
++  test.setTimeout(90000);
++  const requests: { path: string; body: Record<string, string> }[] = [];
++  const unit = "11111111-1111-4111-8111-111111111111";
++  const id = "22222222-2222-4222-8222-222222222222";
++  const resource = "/api/v1/correspondences/" + id;
++  const item = {
++    id, reference: "ARR-TEST", subject: "Test", received_at: "2026-12-26T11:00:00Z",
++    priority: "NORMAL", confidentiality: "NORMAL", row_version: 2, status: "PENDING_ROUTING",
++    needs_routing_repair: false, can_handle: false, archive_status: "ACTIVE",
++  };
++  const server = createServer(async (req, res) => {
++    res.setHeader("Content-Type", "application/json");
++    const path = req.url ?? "";
++    if (req.method === "POST") {
++      let text = "";
++      for await (const chunk of req) text += chunk;
++      requests.push({ path, body: JSON.parse(text) });
++      res.statusCode = 201;
++      res.end("{}");
++    } else if (path === "/api/v1/me") {
++      res.end(JSON.stringify({ roles: ["MAIL_OFFICE", "ROUTING_AUTHORITY"], access: {},
++        organizational_unit_id: unit, display_name: "Recette", unit_ids: [unit] }));
++    } else if (path === "/api/v1/organization/units") {
++      res.end(JSON.stringify([{ id: unit, name: "Direction", code: "DT" }]));
++    } else res.end(JSON.stringify(path === resource ? item : []));
++  });
++  server.listen(Number(new URL(api).port), "127.0.0.1");
++  await once(server, "listening");
++  try {
++    const value = await new EncryptJWT({ accessToken: "test" })
++      .setProtectedHeader({ alg: "dir", enc: "A256GCM" }).setExpirationTime("3m")
++      .encrypt(createHash("sha256").update(secret).digest());
++    await page.context().addCookies([{ name: "sysgec_session", value, url: baseURL }]);
++    await page.goto("/registre/nouveau");
++    for (const [key, values] of Object.entries({
++      priority: ["NORMAL", "HIGH", "URGENT"],
++      confidentiality: ["NORMAL", "RESTRICTED", "CONFIDENTIAL", "HIGHLY_CONFIDENTIAL"],
++    })) {
++      const options = page.locator('select[name="' + key + '"] option');
++      await expect(options).toHaveCount(values.length);
++      expect(await options.evaluateAll(nodes => nodes.map(n => n.getAttribute("value")))).toEqual(values);
++    }
++    await page.getByLabel("Confidentialité").selectOption("HIGHLY_CONFIDENTIAL");
++    await page.getByLabel("Priorité").selectOption("URGENT");
++    await page.getByLabel("Objet").fill("Demande");
++    await page.getByLabel("Date de réception").fill("2026-12-26T11:00");
++    await page.getByLabel("Expéditeur", { exact: true }).fill("Service");
++    await page.getByRole("button", { name: "Enregistrer le courrier" }).click();
++    await page.waitForURL("**/registre?created=1");
++    expect(requests[0]).toMatchObject({ path: "/api/v1/incoming",
++      body: {priority: "URGENT", confidentiality: "HIGHLY_CONFIDENTIAL"} });
++    const open = () => page.goto("/registre/" + id);
++    await open();
++    await page.getByLabel("Structure destinataire").selectOption(unit);
++    await page.getByLabel("Objet de la transmission").selectOption("INFORMATION");
++    await page.getByRole("button", {name: "Ventiler le courrier"}).click();
++    await expect(page.getByRole("main").getByRole("status")).toContainText("Copie transmise");
++    expect(requests[1]).toMatchObject({ path: resource + "/assign-copy", body: {purpose: "INFORMATION"} });
++    item.status = "ASSIGNED";
++    item.needs_routing_repair = true;
++    await open();
++    await expect(page.getByRole("option", {name: /information/i})).toHaveCount(0);
++    await page.getByLabel("Structure destinataire").selectOption(unit);
++    await page.getByRole("button", {name: "Régulariser pour action"}).click();
++    await page.waitForURL(/ok=1$/);
++    expect(requests[2]).toMatchObject({ path: resource + "/assign", body: {purpose: "ACTION"} });
++    item.status = "IN_PROGRESS";
++    item.needs_routing_repair = false;
++    item.can_handle = true;
++    await open();
++    await page.getByLabel("Motif").fill("    ");
++    await page.getByRole("button", {name: "Classer sans réponse"}).click();
++    await expect(page.getByRole("main").getByRole("alert")).toContainText("Saisissez un motif");
++    expect(requests).toHaveLength(3);
++    item.status = "CLOSED_WITHOUT_REPLY";
++    item.can_handle = false;
++    await open();
++    await expect(page.getByLabel(/Motif exceptionnel/)).toHaveAttribute("required", "");
++    await page.getByLabel(/Motif exceptionnel/).fill(" Reprise papier ");
++    await page.getByLabel("Règle de conservation").fill("10 ans");
++    await page.getByRole("button", {name: "Archiver le courrier"}).click();
++    await page.waitForURL(/ok=1$/);
++    expect(requests[3]).toMatchObject({path: resource + "/archive", body: {missing_document_reason: "Reprise papier"}});
++  } finally {
++    server.close();
++    server.closeAllConnections();
++  }
++});
+diff --git a/docs/api.md b/docs/api.md
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -159,3 +159,15 @@
+ `GET /api/v1/me` expose `can_create_outgoing`, calculé selon la même règle que la création d’un départ. La création d’une réponse requiert aussi `can_create_reply` sur la fiche du courrier entrant. La réponse de `/me` contient également le champ `access` pour la navigation du compte courant. Les champs `incoming`, `tasks`, `outgoing`, `archives`, `search`, `organization`, `identities` et `audit` indiquent l’accès à une rubrique. La consultation ou la modification d’un dossier reste soumise à l’autorisation de la route correspondante et au périmètre du dossier.
+ 
+ Le paramètre `signature_only=true` de `GET /api/v1/outgoing` est réservé au rôle `SIGNATORY`. Il sélectionne les dossiers `PENDING_SIGNATURE` avant l’application de `offset` et `limit`. Les autres rôles reçoivent 403 sur cette vue.
++
++## Ventilation et archivage après l’audit du 26 décembre 2026
++
++- Les priorités d’arrivée sont `NORMAL`, `HIGH`, `URGENT`. La confidentialité accepte `NORMAL`, `RESTRICTED`, `CONFIDENTIAL`, `HIGHLY_CONFIDENTIAL`.
++- `assign` réserve la responsabilité à `ACTION`. Pour information, utiliser `assign-copy` avec `purpose=INFORMATION`. Fournir la version courante dans `expected_row_version` pour contrôler une copie. Une copie identique active renvoie 409. La copie conserve l’état et la version.
++- Si `needs_routing_repair` vaut vrai sur la fiche, la ventilation peut régulariser l’ancienne affectation avec `assign` pour action. Le remplacement est tracé par `INFORMATION_ASSIGNMENT_REPAIRED`.
++- `close-without-reply` et `archive/reopen` retirent les espaces en début et fin du motif. Un motif blanc renvoie 422.
++- `archive` reprend le scan validé de l’arrivée si `final_document_id` est omis. Sans scan ni pièce sélectionnée, fournir `missing_document_reason` de 1 à 500 caractères. Un scan inaccessible renvoie 503 et une incohérence d’intégrité renvoie 409. La justification est conservée dans l’audit.
++- Après réouverture, la même commande réarchive la fiche et conserve la pièce. Une double réouverture, un double archivage ou le remplacement d’une pièce définitive renvoie 409. Les métadonnées de l’archive précédente sont conservées avec `CORRESPONDENCE_ARCHIVED`.
++- Une demande de version par l’auteur habilité sur un signé verrouillé renvoie 409 et produit `LOCKED_VERSION_CHANGE_DENIED`. La trace contient l’identifiant de version et le motif technique. Aucun texte soumis ne figure dans cette trace.
++
++Voir [ADR 0009](decisions/ADR-0009-ventilation-archivage.md).
+diff --git a/docs/business-rules.md b/docs/business-rules.md
+--- a/docs/business-rules.md
++++ b/docs/business-rules.md
+@@ -13,7 +13,7 @@
+ - Le motif de classement sans réponse est conservé sur le courrier et reste consultable selon les habilitations.
+ - L’organisation comporte au plus cinq niveaux ; un niveau enfant est toujours rattaché à un niveau parent.
+ - Chaque utilisateur provisionné possède une structure de rattachement et une fonction déclarée.
+-- Une affectation de courrier reçu distingue explicitement « pour information » et « pour suite à donner ».
++- « Pour information » transmet une copie sans droit de traitement. « Pour suite à donner » désigne le responsable pour action.
+ - Une structure de ventilation ne peut orienter un courrier que vers elle-même ou une structure qui lui est rattachée.
+ - Un courrier reçu ne peut être ventilé qu’après dépôt, contrôle antivirus et archivage de son scan.
+ - Dans le workflow existant, l’approbation administrative intervient avant la signature ; l’enregistrement officiel (validation finale) exige ensuite une version signée verrouillée dont le scan et l’archivage sont tracés.
+@@ -21,3 +21,5 @@
+ - Sur un courrier en attente de réponse, l’agent ou le responsable de l’unité responsable peut rattacher par son numéro officiel une réponse enregistrée, de confidentialité normale et accessible dans son périmètre. Le rattachement est tracé et ne déclenche ni expédition ni clôture.
+ - Un courrier clôturé avec réponse peut être archivé. Les Archives affichent les liens de réponse dans les deux sens si l’utilisateur peut consulter les deux dossiers. Lors de l’archivage du courrier sortant, la version signée verrouillée est retenue comme document final lorsqu’elle existe.
+ - Le bureau du courrier peut compléter un courrier entrant archivé qui ne possède pas de document final en déposant un scan PDF. Le dépôt est contrôlé par l’antivirus et tracé. Un document final existant reste verrouillé.
++
++Voir [ADR 0009](decisions/ADR-0009-ventilation-archivage.md) pour les cas historiques sans scan, les anciennes affectations pour information et le réarchivage.
+diff --git a/docs/decisions/ADR-0009-ventilation-archivage.md b/docs/decisions/ADR-0009-ventilation-archivage.md
+new file mode 100644
+--- /dev/null
++++ b/docs/decisions/ADR-0009-ventilation-archivage.md
+@@ -0,0 +1,11 @@
++# ADR 0009 — Copies et réarchivage
++
++Décision expérimentée en recette isolée le 26 décembre 2026. L’intégration à la pile principale reste soumise à validation.
++
++Une transmission pour information crée une copie. La ventilation reste ouverte jusqu’à l’affectation pour action ou au classement autorisé. Les droits de traitement et les niveaux de confidentialité restent inchangés. Une autorité de ventilation peut régulariser un ancien dossier affecté pour information si elle couvre les deux structures. L’affectation antérieure est terminée et l’historique conservé. Aucune réécriture en masse.
++
++Le Bureau du courrier archive le scan original validé de l’arrivée par défaut. La taille et le SHA-256 du fichier lu doivent correspondre aux métadonnées. Un fonds historique dépourvu de scan peut être archivé avec justification, puis complété. L’indisponibilité ou la corruption d’un scan référencé bloque l’archivage.
++
++Lors d’une réouverture exceptionnelle, le courrier reste clôturé. Le Bureau du courrier reçoit une tâche de réarchivage. Le dossier garde une seule fiche d’archive et sa pièce définitive. Les commandes verrouillent le courrier puis la fiche. Chaque réarchivage conserve dans l’audit la date, l’auteur, la règle de conservation, l’emplacement et la référence documentaire antérieurs, ainsi que la date et le motif de réouverture. L’événement de réouverture identifie son auteur. Les motifs restent des données métier et ne doivent contenir aucun secret.
++
++Ce choix réutilise le schéma existant et préserve l’unicité de la fiche. Les anciennes archives ne sont ni rouvertes ni complétées automatiquement. La définition des circuits de traitement au-delà du niveau normal reste une décision métier distincte.
+diff --git a/docs/testing.md b/docs/testing.md
+--- a/docs/testing.md
++++ b/docs/testing.md
+@@ -107,7 +107,7 @@
+ 
+ Les tests de `backend/tests/test_transactional_workflow.py` vérifient les conflits, la reprise de compteurs, les imports historiques et l’annulation d’une commande interrompue pendant l’audit.
+ 
+-Pour les cinq scénarios PostgreSQL de ce fichier, utiliser une base PostgreSQL **jetable** dédiée, migrée à la dernière révision. Renseigner `SYSGEC_TEST_POSTGRES_URL` avec son URL SQLAlchemy `postgresql+psycopg`. Ces tests ajoutent des données synthétiques et sont ignorés sans cette variable. Ils ne reprennent pas automatiquement `DATABASE_URL`.
++Pour les six scénarios PostgreSQL de ce fichier, utiliser une base PostgreSQL **jetable** dédiée, migrée à la dernière révision. Renseigner `SYSGEC_TEST_POSTGRES_URL` avec son URL SQLAlchemy `postgresql+psycopg`. Ces tests ajoutent des données synthétiques et sont ignorés sans cette variable. Ils ne reprennent pas automatiquement `DATABASE_URL`.
+ 
+ ```bash
+ uv run --project backend pytest backend/tests/test_transactional_workflow.py -v
+@@ -294,3 +294,20 @@
+ - Le worker a extrait dans l’ordre les quatre pages d’un PDF mixte synthétique avec un scan arabe. Le test a traité la pièce en mémoire sans dépôt dans la pile principale.
+ 
+ Les contrôles navigateur se sont arrêtés avant la saisie des identifiants. La mesure de charge et les essais de retrait de droits restent ceux de la pile isolée. Aucun retraitement des extractions historiques ni déploiement institutionnel n’a été effectué.
++
++## Régressions E1 à E6
++
++Avec une base PostgreSQL jetable migrée réservée aux tests et `SYSGEC_TEST_POSTGRES_URL` configurée, lancer `uv run --project backend pytest backend/tests`. Les tests de concurrence utilisent des connexions distinctes et exigent un seul succès par paire de requêtes de réouverture ou de réarchivage. Les parcours dans `test_phase1.py` contrôlent les PDF, les événements et les refus. `test_incoming_contract.py` couvre les douze combinaisons de saisie et la régularisation des affectations historiques.
++
++Pour le parcours Chromium, arrêter tout autre serveur sur les deux ports de test. Le serveur Next démarre une session fictive avec une clé éphémère et une API locale simulée. Aucun compte Keycloak de démonstration n’est utilisé.
++
++```bash
++(
++  export CI=1 PLAYWRIGHT_PORT=56971 PLAYWRIGHT_BASE_URL=http://127.0.0.1:56971
++  export SYSGEC_INTERNAL_API_URL=http://127.0.0.1:56972
++  export SYSGEC_OIDC_ISSUER=http://127.0.0.1:1/realms/isolated
++  export SYSGEC_SESSION_SECRET="$(openssl rand -hex 32)"
++  export PLAYWRIGHT_INCOMING_SECRET="$SYSGEC_SESSION_SECRET"
++  npm --prefix frontend run test:e2e -- home.spec.ts incoming.spec.ts --workers=1 --retries=0 --trace=off
++)
++```

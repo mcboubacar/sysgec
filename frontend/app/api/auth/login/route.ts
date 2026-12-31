@@ -14,6 +14,7 @@ export async function GET(request: Request) {
     const nonce = randomNonce();
     const requestedReturnTo = new URL(request.url).searchParams.get("returnTo");
     const returnTo = requestedReturnTo?.startsWith("/") && !requestedReturnTo.startsWith("//") ? requestedReturnTo : "/";
+    const locale = new URL(returnTo, "http://localhost").searchParams.get("lang");
     const authorizationUrl = buildAuthorizationUrl(configuration, {
       redirect_uri: oidcRedirectUri,
       response_type: "code",
@@ -22,6 +23,7 @@ export async function GET(request: Request) {
       code_challenge_method: "S256",
       state,
       nonce,
+      ...(locale === "ar" ? { ui_locales: "ar" } : {}),
     });
     const browserUrl = new URL(authorizationUrl);
     if (oidcBrowserOrigin) browserUrl.host = new URL(oidcBrowserOrigin).host;

@@ -1,9 +1,27 @@
+import json
+import uuid
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from hashlib import sha256
+
 import pytest
-from app.models import Base, Document, DocumentSecurityStatus, OcrStatus
+from app.db import get_session
+from app.document_services import get_storage
+from app.models import (
+    ArchiveRecord,
+    AuditLog,
+    Base,
+    Document,
+    DocumentSecurityStatus,
+    DocumentVersion,
+    OcrStatus,
+)
 from app.schemas import UserContext
 from app.security import current_user
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
+
+from signed_sample import sample_pdf
 
 
 @pytest.mark.asyncio
@@ -43,6 +61,12 @@ async def test_functional_admin_can_create_and_list_units(client):
 
 @pytest.mark.asyncio
 async def test_mail_office_can_register_and_read_incoming(client):
+    from app.main import app
+
+    async def cleared_mail_office():
+        return UserContext(subject="subject-1", roles=["MAIL_OFFICE", "CLEARANCE_RESTRICTED"])
+
+    app.dependency_overrides[current_user] = cleared_mail_office
     create = await client.post(
         "/api/v1/incoming",
         json={
@@ -59,12 +83,15 @@ async def test_mail_office_can_register_and_read_incoming(client):
     )
     assert create.status_code == 201
     body = create.json()
-    assert body["reference"].startswith("ARR-2026-")
+    assert body["reference"] == f"ARR-{datetime.now(UTC).year}-000001"
     assert body["status"] == "REGISTERED"
     assert body["sender"]["contact"]["name"] == "Institution partenaire"
     listed = await client.get("/api/v1/incoming")
     assert listed.status_code == 200
-    assert listed.json()[0]["id"] == body["id"]
+    assert [entry["id"] for entry in listed.json()] == [body["id"]]
+    detail = await client.get(f"/api/v1/correspondences/{body['id']}")
+    assert detail.status_code == 200
+    assert detail.json()["id"] == body["id"]
 
 
 @pytest.mark.asyncio
@@ -126,6 +153,8 @@ async def test_technical_admin_does_not_get_business_read_access(client):
 async def test_routing_assignment_processing_and_motivated_closure(client):
     from app.main import app
 
+    office = app.dependency_overrides[current_user]
+    pdf = sample_pdf()
     incoming = await client.post(
         "/api/v1/incoming",
         json={
@@ -141,7 +170,7 @@ async def test_routing_assignment_processing_and_motivated_closure(client):
     unit_id = unit.json()["id"]
     scanned = await client.post(
         f"/api/v1/correspondences/{correspondence['id']}/documents",
-        files={"file": ("courrier.pdf", b"%PDF-1.4\n", "application/pdf")},
+        files={"file": ("courrier.pdf", pdf, "application/pdf")},
     )
     assert scanned.status_code == 201
     archived_scan = await client.post(
@@ -159,6 +188,14 @@ async def test_routing_assignment_processing_and_motivated_closure(client):
         json={"expected_row_version": 1},
     )
     assert submitted.status_code == 200
+    path = f"/api/v1/correspondences/{correspondence['id']}"
+    copy = {"expected_row_version": 2, "organizational_unit_id": unit_id, "purpose": "INFORMATION"}
+    assert (await client.post(path + "/assign", json=copy)).status_code == 422
+    assert (await client.post(path + "/assign-copy", json=copy)).status_code == 201
+    assert (await client.post(path + "/assign-copy", json=copy)).status_code == 409
+    pending = (await client.get(path)).json()
+    assert (pending["status"], pending["row_version"]) == ("PENDING_ROUTING", 2)
+    assert (await client.get("/api/v1/tasks/me")).json()[0]["kind"] == "ROUTING"
     assigned = await client.post(
         f"/api/v1/correspondences/{correspondence['id']}/assign",
         json={"expected_row_version": 2, "organizational_unit_id": unit_id},
@@ -170,6 +207,12 @@ async def test_routing_assignment_processing_and_motivated_closure(client):
         return UserContext(subject="subject-1", roles=["UNIT_MANAGER"], unit_ids=[unit_id])
 
     app.dependency_overrides[current_user] = unit_manager
+    tasks = await client.get("/api/v1/tasks/me")
+    assert tasks.status_code == 200
+    [task] = tasks.json()
+    assert task["correspondence_id"] == correspondence["id"]
+    assert task["kind"] == "RESPONSIBLE"
+    assert task["status"] == "ASSIGNED"
     started = await client.post(
         f"/api/v1/correspondences/{correspondence['id']}/start",
         json={"expected_row_version": 3},
@@ -182,15 +225,64 @@ async def test_routing_assignment_processing_and_motivated_closure(client):
         json={"text": "Analyser le courrier et proposer une suite."},
     )
     assert instruction.status_code == 201
+    for reason in ["", "   ", "\t\n\u00a0"]:
+        invalid = await client.post(
+            path + "/close-without-reply", json={"expected_row_version": 4, "reason": reason}
+        )
+        assert invalid.status_code == 422
+    unchanged = (await client.get(path)).json()
+    assert (unchanged["status"], unchanged["row_version"], unchanged["closure_reason"]) == (
+        "IN_PROGRESS",
+        4,
+        None,
+    )
     closed = await client.post(
         f"/api/v1/correspondences/{correspondence['id']}/close-without-reply",
         json={
             "expected_row_version": 4,
-            "reason": "Information seulement, aucune réponse requise.",
+            "reason": "  Information seulement, aucune réponse requise.  ",
         },
     )
     assert closed.status_code == 200
+    assert closed.json()["closure_reason"] == "Information seulement, aucune réponse requise."
     assert closed.json()["status"] == "CLOSED_WITHOUT_REPLY"
+    assert (await client.get("/api/v1/tasks/me")).json() == []
+
+    history_url = f"/api/v1/correspondences/{correspondence['id']}/history"
+    history = await client.get(history_url)
+    assert history.status_code == 200
+    events = history.json()
+    assert any(
+        event["previous_status"] == "IN_PROGRESS" and event["new_status"] == "CLOSED_WITHOUT_REPLY"
+        for event in events
+    )
+    assert events == sorted(events, key=lambda event: (event["created_at"], event["id"]))
+    second = await client.get(history_url, params={"offset": 1, "limit": 1})
+    assert second.status_code == 200
+    assert second.json() == events[1:2]
+    assert (await client.get(history_url, params={"limit": 101})).status_code == 422
+
+    async def other_unit_manager():
+        return UserContext(subject="subject-1", roles=["UNIT_MANAGER"], unit_ids=[uuid.uuid4()])
+
+    app.dependency_overrides[current_user] = other_unit_manager
+    assert (await client.get(history_url)).status_code == 403
+    app.dependency_overrides[current_user] = office
+    storage = app.dependency_overrides[get_storage]()
+    [key] = storage.objects
+    original = storage.objects.pop(key)
+    data = {"retention_rule": "10 ans"}
+    assert (await client.post(path + "/archive", json=data)).status_code == 503
+    storage.objects[key] = (b"x" * len(pdf), "application/pdf")
+    assert (await client.post(path + "/archive", json=data)).status_code == 409
+    storage.objects[key] = original
+    assert (await client.post(path + "/archive", json=data)).status_code == 200
+    [archive] = (await client.get("/api/v1/archive")).json()
+    assert archive["final_document_id"] == scanned.json()["id"]
+    result = await client.get(f"/api/v1/archive/{correspondence['id']}/document")
+    assert result.status_code == 200
+    assert sha256(result.content).hexdigest() == scanned.json()["sha256"]
+    assert result.content == pdf
 
 
 @pytest.mark.asyncio
@@ -277,59 +369,119 @@ async def test_outgoing_full_workflow_with_return_and_locked_signature(client):
     app.dependency_overrides[current_user] = writer
     revised = await client.post(
         f"/api/v1/outgoing/{outgoing_id}/versions",
-        json={"content_text": "Version corrigée de la réponse."},
+        json={
+            "content_text": "Version corrigée de la réponse.",
+            "expected_row_version": rejected.json()["row_version"],
+        },
     )
     assert revised.status_code == 201
     assert revised.json()["current_version_number"] == 2
+    assert revised.json()["row_version"] == 4
     resubmitted = await client.post(
         f"/api/v1/outgoing/{outgoing_id}/submit",
-        json={"expected_row_version": 3},
+        json={"expected_row_version": revised.json()["row_version"]},
     )
     assert resubmitted.status_code == 200
 
     app.dependency_overrides[current_user] = approver
     approved = await client.post(
         f"/api/v1/outgoing/{outgoing_id}/approve",
-        json={"expected_row_version": 4},
+        json={"expected_row_version": resubmitted.json()["row_version"]},
     )
     assert approved.status_code == 200
     requested = await client.post(
         f"/api/v1/outgoing/{outgoing_id}/request-signature",
-        json={"expected_row_version": 5},
+        json={"expected_row_version": approved.json()["row_version"]},
     )
     assert requested.status_code == 200
+    assert (await client.get("/api/v1/outgoing?signature_only=true")).status_code == 403
+
+    app.dependency_overrides[current_user] = writer
+    newer_draft = await client.post(
+        "/api/v1/outgoing",
+        json={
+            "subject": "Projet à préparer",
+            "origin": "SPONTANEOUS",
+            "draft_text": "Projet indépendant de la signature.",
+            "recipients": [{"name": "Destinataire fictif"}],
+        },
+    )
+    assert newer_draft.status_code == 201
 
     async def signatory():
         return UserContext(subject="subject-1", roles=["SIGNATORY"])
 
     app.dependency_overrides[current_user] = signatory
+    queue = await client.get("/api/v1/outgoing?signature_only=true&limit=1")
+    assert queue.status_code == 200
+    [pending] = queue.json()
+    assert pending["id"] == outgoing_id
+    assert pending["status"] == "PENDING_SIGNATURE"
+    assert (await client.get("/api/v1/outgoing?signature_only=true&offset=1")).json() == []
+    signed_pdf = sample_pdf()
     scan = await client.post(
         f"/api/v1/correspondences/{outgoing_id}/documents",
-        files={"file": ("signe.pdf", b"%PDF-1.4\n", "application/pdf")},
+        files={"file": ("signe.pdf", signed_pdf, "application/pdf")},
     )
     assert scan.status_code == 201
     signed = await client.post(
         f"/api/v1/outgoing/{outgoing_id}/sign",
         json={
-            "expected_row_version": 6,
+            "expected_row_version": pending["row_version"],
             "document_id": scan.json()["id"],
         },
     )
     assert signed.status_code == 200
     assert signed.json()["status"] == "SIGNED"
     assert signed.json()["current_version_locked"] is True
+    assert (await client.get("/api/v1/outgoing?signature_only=true")).json() == []
 
     app.dependency_overrides[current_user] = writer
+
+    async def versions():
+        async with asynccontextmanager(app.dependency_overrides[get_session])() as db:
+            return (
+                await db.execute(
+                    select(
+                        DocumentVersion.id,
+                        DocumentVersion.is_locked,
+                        DocumentVersion.document_id,
+                        Document.sha256,
+                    )
+                    .outerjoin(Document, Document.id == DocumentVersion.document_id)
+                    .order_by(DocumentVersion.version_number)
+                )
+            ).all()
+
+    before = await versions()
+    denied = await client.post(
+        f"/api/v1/outgoing/{outgoing_id}/versions",
+        json={
+            "expected_row_version": signed.json()["row_version"],
+            "content_text": "Texte exclu du journal",
+        },
+    )
+    assert denied.status_code == 409 and before == await versions()
+    assert before[-1][1:] == (True, uuid.UUID(scan.json()["id"]), sha256(signed_pdf).hexdigest())
+    async with asynccontextmanager(app.dependency_overrides[get_session])() as db:
+        [entry] = (
+            await db.scalars(select(AuditLog).filter_by(action="LOCKED_VERSION_CHANGE_DENIED"))
+        ).all()
+        assert entry.actor_user_id and entry.created_at and entry.resource_id == outgoing_id
+        assert json.loads(entry.metadata_json) == {
+            "version_id": str(before[-1][0]),
+            "reason": "LOCKED_VERSION",
+        }
     registered = await client.post(
         f"/api/v1/outgoing/{outgoing_id}/register",
-        json={"expected_row_version": 7},
+        json={"expected_row_version": signed.json()["row_version"]},
     )
     assert registered.status_code == 200
-    assert registered.json()["official_number"].startswith("DEP-2026-")
+    assert registered.json()["official_number"] == f"DEP-{datetime.now(UTC).year}-000001"
     dispatched = await client.post(
         f"/api/v1/outgoing/{outgoing_id}/dispatch",
         json={
-            "expected_row_version": 8,
+            "expected_row_version": registered.json()["row_version"],
             "proof_reference": "dispatch-proof-1",
             "dispatched_at": "2026-12-14T12:00:00Z",
         },
@@ -337,7 +489,7 @@ async def test_outgoing_full_workflow_with_return_and_locked_signature(client):
     assert dispatched.status_code == 200
     closed = await client.post(
         f"/api/v1/outgoing/{outgoing_id}/close",
-        json={"expected_row_version": 9},
+        json={"expected_row_version": dispatched.json()["row_version"]},
     )
     assert closed.status_code == 200
     assert closed.json()["status"] == "CLOSED"
@@ -355,18 +507,42 @@ async def test_outgoing_full_workflow_with_return_and_locked_signature(client):
     assert listed.json()[0]["final_document_id"] == scan.json()["id"]
     final_document = await client.get(f"/api/v1/archive/{outgoing_id}/document")
     assert final_document.status_code == 200
-    assert final_document.content == b"%PDF-1.4\n"
+    assert final_document.content == signed_pdf
 
     async def functional_admin():
         return UserContext(subject="subject-1", roles=["FUNCTIONAL_ADMIN"])
 
     app.dependency_overrides[current_user] = functional_admin
-    reopened = await client.post(
-        f"/api/v1/correspondences/{outgoing_id}/archive/reopen",
-        json={"reason": "Contrôle complémentaire demandé par la direction."},
-    )
-    assert reopened.status_code == 200
-    assert reopened.json()["reopened_reason"].startswith("Contrôle")
+    path = f"/api/v1/correspondences/{outgoing_id}/archive"
+    assert (await client.post(path + "/reopen", json={"reason": "  \n"})).status_code == 422
+    reasons = ["Contrôle complémentaire demandé par la direction.", "Vérification finale"]
+    for reason in reasons:
+        app.dependency_overrides[current_user] = functional_admin
+        payload = {"reason": "  " + reason + "  "}
+        reopened = await client.post(path + "/reopen", json=payload)
+        assert reopened.status_code == 200 and reopened.json()["reopened_reason"] == reason
+        assert (await client.post(path + "/reopen", json=payload)).status_code == 409
+        app.dependency_overrides[current_user] = writer
+        tasks = (await client.get("/api/v1/tasks/me")).json()
+        [task] = [t for t in tasks if t["correspondence_id"] == outgoing_id]
+        assert task["kind"] == "ARCHIVAL" and task["correspondence_id"] == outgoing_id
+        rule = {"retention_rule": "10 ans"}
+        replace = await client.post(path, json={**rule, "final_document_id": str(uuid.uuid4())})
+        assert replace.status_code == 409
+        again = await client.post(path, json=rule)
+        assert again.status_code == 200 and again.json()["reopened_at"] is None
+        assert again.json()["physical_location"] == "MAG-01"
+        assert (await client.post(path, json=rule)).status_code == 409
+        assert (await client.get(f"/api/v1/archive/{outgoing_id}/document")).content == signed_pdf
+    async with asynccontextmanager(app.dependency_overrides[get_session])() as db:
+        [record] = (await db.scalars(select(ArchiveRecord))).all()
+        assert str(record.final_document_id) == scan.json()["id"]
+        logs = await db.scalars(
+            select(AuditLog.metadata_json).filter_by(action="CORRESPONDENCE_ARCHIVED")
+        )
+        assert sorted(json.loads(meta)["reopened_reason"] for meta in logs if meta) == sorted(
+            reasons
+        )
 
 
 @pytest.mark.asyncio
@@ -464,12 +640,18 @@ def test_ocr_failure_can_be_retried_without_losing_document(tmp_path, monkeypatc
             return b"%PDF"
 
     def failing_extract(*_args):
-        raise RuntimeError("OCR indisponible")
+        raise ValueError("Document illisible")
 
     monkeypatch.setattr(worker, "get_storage", lambda: Storage())
     monkeypatch.setattr(worker, "extract_text", failing_extract)
     assert worker.process_document_ocr.run(document_id) == "FAILED"
 
+    assert worker.process_document_ocr.run(document_id) == "skipped"
+    with Session(engine) as session:
+        stored = session.get(Document, document_id)
+        stored.ocr_status = OcrStatus.QUEUED
+        stored.ocr_attempts = 0
+        session.commit()
     monkeypatch.setattr(worker, "extract_text", lambda *args: "Texte récupéré")
     assert worker.process_document_ocr.run(document_id) == "COMPLETED"
     with Session(engine) as session:
@@ -477,3 +659,13 @@ def test_ocr_failure_can_be_retried_without_losing_document(tmp_path, monkeypatc
         assert stored is not None
         assert stored.ocr_status == OcrStatus.COMPLETED
         assert stored.extracted_text == "Texte récupéré"
+
+
+@pytest.mark.asyncio
+async def test_metrics_group_document_paths_without_identifiers(client):
+    missing = uuid.uuid4()
+    response = await client.get(f"/api/v1/documents/{missing}/download")
+    assert response.status_code == 404
+    metrics = (await client.get("/metrics")).text
+    assert 'path="/api/v1/documents/{document_id}/download"' in metrics
+    assert str(missing) not in metrics

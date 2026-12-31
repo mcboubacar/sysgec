@@ -1,0 +1,18 @@
+{
+    admin off
+    auto_https disable_redirects
+}
+
+https://{$APP_HOST} {
+    tls /run/secrets/certificate /run/secrets/private_key
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+        X-Frame-Options "DENY"
+        -Server
+    }
+    @internal path /metrics /metrics/* /ready /health /docs /docs/* /redoc /openapi.json /api/v1 /api/v1/*
+    respond @internal 404
+    reverse_proxy frontend:3000
+}

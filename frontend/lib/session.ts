@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { EncryptJWT, jwtDecrypt } from "jose";
 
 const SESSION_COOKIE = "sysgec_session";
+const ID_TOKEN_COOKIE = "sysgec_oidc_logout";
 const TRANSACTION_COOKIE = "sysgec_oidc_transaction";
 
 async function secretKey() {
@@ -28,8 +29,8 @@ export async function unseal<T extends Record<string, unknown>>(value: string) {
   return payload;
 }
 
-async function getSessionValue(name: "accessToken" | "idToken") {
-  const value = (await cookies()).get(SESSION_COOKIE)?.value;
+async function getSessionValue(name: "accessToken" | "idToken", cookieName = SESSION_COOKIE) {
+  const value = (await cookies()).get(cookieName)?.value;
   if (!value) return undefined;
   try {
     const payload = await unseal<{ accessToken?: string; idToken?: string }>(value);
@@ -40,7 +41,9 @@ async function getSessionValue(name: "accessToken" | "idToken") {
 }
 
 export const getAccessToken = () => getSessionValue("accessToken");
-export const getIdToken = () => getSessionValue("idToken");
+export async function getIdToken() {
+  return (await getSessionValue("idToken", ID_TOKEN_COOKIE)) ?? getSessionValue("idToken");
+}
 
 export async function getTransaction() {
   const value = (await cookies()).get(TRANSACTION_COOKIE)?.value;
@@ -53,4 +56,5 @@ export async function getTransaction() {
 }
 
 export const sessionCookieName = SESSION_COOKIE;
+export const idTokenCookieName = ID_TOKEN_COOKIE;
 export const transactionCookieName = TRANSACTION_COOKIE;

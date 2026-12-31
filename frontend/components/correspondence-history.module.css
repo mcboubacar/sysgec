@@ -1,0 +1,53 @@
+.panel {
+  margin-block-start: 1rem;
+  scroll-margin-block-start: 1rem;
+  white-space: normal;
+}
+
+.timeline {
+  margin-block: 1rem;
+  padding-inline-start: 1.25rem;
+}
+
+.timeline li {
+  padding-block: .75rem;
+  padding-inline-start: .4rem;
+  border-block-end: 1px solid var(--line);
+}
+
+.timeline li::marker {
+  color: var(--teal);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline time,
+.timeline strong {
+  display: block;
+}
+
+.timeline time,
+.timeline p {
+  color: var(--ink-soft);
+  font-size: .85rem;
+}
+
+.timeline p {
+  margin-block: .25rem 0;
+}
+
+.timeline .destination {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.navigation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .75rem 1.25rem;
+}
+
+.navigation a {
+  color: var(--teal);
+  text-decoration: underline;
+}

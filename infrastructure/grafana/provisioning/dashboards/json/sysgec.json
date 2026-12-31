@@ -1,0 +1,48 @@
+{
+  "uid": "sysgec-operations",
+  "title": "SYSGEC — Exploitation API",
+  "tags": ["sysgec", "api"],
+  "timezone": "browser",
+  "schemaVersion": 40,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1, "title": "Collecte API", "type": "stat",
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+      "datasource": "SYSGEC Prometheus",
+      "targets": [{ "refId": "A", "expr": "up{job=\"sysgec-backend\"}" }],
+      "fieldConfig": { "defaults": { "mappings": [{ "type": "value", "options": { "0": { "text": "Indisponible", "color": "red" }, "1": { "text": "Disponible", "color": "green" } } }], "thresholds": { "mode": "absolute", "steps": [{ "color": "red" }, { "color": "green", "value": 1 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "values": false }, "orientation": "auto", "textMode": "auto", "colorMode": "value" }
+    },
+    {
+      "id": 2, "title": "Requêtes par seconde", "type": "timeseries",
+      "gridPos": { "h": 8, "w": 18, "x": 6, "y": 0 },
+      "datasource": "SYSGEC Prometheus",
+      "targets": [{ "refId": "A", "expr": "sum by (status) (rate(sysgec_http_requests_total[5m]))", "legendFormat": "HTTP {{status}}" }],
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] }
+    },
+    {
+      "id": 3, "title": "Latence p95 par route", "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": "SYSGEC Prometheus",
+      "targets": [{ "refId": "A", "expr": "histogram_quantile(0.95, sum by (le, path) (rate(sysgec_http_request_duration_seconds_bucket[5m])))", "legendFormat": "{{path}}" }],
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] }
+    },
+    {
+      "id": 4, "title": "Refus 429 et erreurs 503", "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": "SYSGEC Prometheus",
+      "targets": [{ "refId": "A", "expr": "sum by (status) (increase(sysgec_http_requests_total{status=~\"429|503\"}[5m]))", "legendFormat": "HTTP {{status}}" }],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] }
+    },
+    {
+      "id": 5, "title": "Demandes de jeton de service Keycloak", "type": "timeseries",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 },
+      "datasource": "SYSGEC Prometheus",
+      "targets": [{ "refId": "A", "expr": "increase(sysgec_keycloak_service_token_requests_total[5m])", "legendFormat": "Demandes sur 5 min" }],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] }
+    }
+  ]
+}

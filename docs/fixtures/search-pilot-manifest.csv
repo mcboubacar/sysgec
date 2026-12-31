@@ -1,0 +1,25 @@
+external_reference,unit_alias,subject,summary,priority,confidentiality,document_kind,document_term
+PIL-RECH-A-01,A,Programme pilote de classement,Lot pilote 01,NORMAL,NORMAL,,
+PIL-RECH-A-02,A,Programme pilote de classement,Lot pilote 02,NORMAL,NORMAL,,
+PIL-RECH-A-03,A,Programme pilote de classement,Lot pilote 03,NORMAL,NORMAL,,
+PIL-RECH-A-04,A,Programme pilote de classement,Lot pilote 04,NORMAL,NORMAL,,
+PIL-RECH-A-05,A,Programme pilote de classement,Lot pilote 05,NORMAL,NORMAL,,
+PIL-RECH-A-06,A,Programme pilote de classement,Lot pilote 06,NORMAL,NORMAL,,
+PIL-RECH-A-07,A,Programme pilote de classement,Lot pilote 07,NORMAL,NORMAL,,
+PIL-RECH-A-08,A,Programme pilote de classement,Lot pilote 08,NORMAL,NORMAL,,
+PIL-RECH-A-09,A,Programme pilote de classement,Lot pilote 09,NORMAL,NORMAL,,
+PIL-RECH-A-10,A,Programme pilote de classement,Lot pilote 10,NORMAL,NORMAL,,
+PIL-RECH-A-11,A,Programme pilote de classement,Lot pilote 11,NORMAL,NORMAL,,
+PIL-RECH-A-12,A,Programme pilote de classement,Lot pilote 12,NORMAL,NORMAL,,
+PIL-RECH-A-13,A,Programme pilote de classement,Lot pilote 13,NORMAL,NORMAL,,
+PIL-RECH-A-14,A,Programme pilote de classement,Lot pilote 14,NORMAL,NORMAL,,
+PIL-RECH-A-15,A,Programme pilote de classement,Lot pilote 15,NORMAL,NORMAL,,
+PIL-RECH-A-16,A,Programme pilote de classement,Lot pilote 16,NORMAL,NORMAL,,
+PIL-RECH-A-17,A,Programme pilote de classement,Lot pilote 17,NORMAL,NORMAL,,
+PIL-RECH-A-18,A,Programme pilote de classement,Lot pilote 18,NORMAL,NORMAL,,
+PIL-RECH-A-19,A,Programme pilote de classement,Lot pilote 19,NORMAL,NORMAL,,
+PIL-RECH-A-20,A,Programme pilote de classement,Lot pilote 20,NORMAL,NORMAL,scan_fr,bibliotheques
+PIL-RECH-A-21,A,Programme pilote de classement,Lot pilote 21,NORMAL,NORMAL,pdf_text,observatoires
+PIL-RECH-A-22,A,Note urgente sur les équipements,Équipement prioritaire,URGENT,NORMAL,,
+PIL-RECH-B-01,B,Programme pilote de classement,Lot autre unité 01,NORMAL,NORMAL,,
+PIL-RECH-B-02,B,Inventaire des laboratoires,Lot autre unité 02,NORMAL,NORMAL,pdf_text,spectrometres

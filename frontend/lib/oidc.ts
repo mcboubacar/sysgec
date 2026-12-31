@@ -27,6 +27,7 @@ const internalFetch: CustomFetch = async (url, options) => {
 let configuration: Promise<Configuration> | undefined;
 
 export function getOidcConfiguration() {
+  if (configuration) return configuration;
   const issuer = new URL(oidcDiscoveryUrl);
   const pending = discovery(
     issuer,
@@ -39,9 +40,22 @@ export function getOidcConfiguration() {
       ? { execute: [allowInsecureRequests], [customFetch]: internalFetch }
       : { [customFetch]: internalFetch },
   );
-  configuration ??= pending.catch((error: unknown) => {
+  configuration = pending.catch((error: unknown) => {
     configuration = undefined;
     throw error;
   });
   return configuration;
+}
+
+export function keycloakConsole(section: "users" | "roles") {
+  const issuer = new URL(oidcIssuer);
+  const realmPath = issuer.pathname.split("/realms/");
+  const realm = realmPath[1]?.replace(/\/$/, "") || "sysgec";
+  const adminRealm = process.env.SYSGEC_KEYCLOAK_ADMIN_REALM || realm;
+  const consoleUrl = new URL(
+    `${realmPath[0]}/admin/${encodeURIComponent(adminRealm)}/console/`,
+    oidcBrowserOrigin ?? issuer.origin,
+  );
+  consoleUrl.hash = `/${realm}/${section}`;
+  return consoleUrl.href;
 }

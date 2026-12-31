@@ -1,0 +1,19 @@
+--- a/frontend/lib/oidc.ts
++++ b/frontend/lib/oidc.ts
+@@ -27,6 +27,7 @@
+ let configuration: Promise<Configuration> | undefined;
+ 
+ export function getOidcConfiguration() {
++  if (configuration) return configuration;
+   const issuer = new URL(oidcDiscoveryUrl);
+   const pending = discovery(
+     issuer,
+@@ -39,7 +40,7 @@
+       ? { execute: [allowInsecureRequests], [customFetch]: internalFetch }
+       : { [customFetch]: internalFetch },
+   );
+-  configuration ??= pending.catch((error: unknown) => {
++  configuration = pending.catch((error: unknown) => {
+     configuration = undefined;
+     throw error;
+   });

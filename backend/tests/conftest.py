@@ -1,8 +1,9 @@
 import pytest_asyncio
 from app.db import get_session
 from app.document_services import get_storage
-from app.main import app
-from app.models import Base, OrganizationalUnit, User
+from app.keycloak_sessions import KeycloakCandidateCheck
+from app.main import _keycloak_candidate_lookup, app
+from app.models import Base, OrganizationalUnit, RoleCode, User
 from app.schemas import UserContext
 from app.security import current_user
 from httpx import ASGITransport, AsyncClient
@@ -60,9 +61,18 @@ async def client():
     def override_storage():
         return storage
 
+    async def override_candidate_lookup():
+        async def lookup(_subject: str):
+            return KeycloakCandidateCheck(
+                True, frozenset(role.value for role in RoleCode)
+            )
+
+        return lookup
+
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[current_user] = override_user
     app.dependency_overrides[get_storage] = override_storage
+    app.dependency_overrides[_keycloak_candidate_lookup] = override_candidate_lookup
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as test_client:
         yield test_client
     app.dependency_overrides.clear()

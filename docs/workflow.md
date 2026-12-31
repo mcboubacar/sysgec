@@ -5,7 +5,9 @@ stateDiagram-v2
   [*] --> REGISTERED
   REGISTERED --> PENDING_ROUTING
   PENDING_ROUTING --> ASSIGNED
+  ASSIGNED --> ASSIGNED: réaffectation
   ASSIGNED --> IN_PROGRESS
+  IN_PROGRESS --> ASSIGNED: réaffectation
   IN_PROGRESS --> PENDING_REPLY
   IN_PROGRESS --> PENDING_CONTRIBUTION
   PENDING_CONTRIBUTION --> IN_PROGRESS
@@ -14,6 +16,8 @@ stateDiagram-v2
 ```
 
 Le workflow courrier et les transitions dédiées sont ajoutés par phases. Aucun endpoint générique de changement de statut ne sera introduit.
+
+La réaffectation est une commande dédiée à la ventilation. Elle est possible depuis `ASSIGNED` ou `IN_PROGRESS`, tant que le courrier n’est pas archivé. L’affectation précédente est terminée et conservée ; une seule affectation responsable pour action reste active. Le nouveau destinataire prend ensuite le courrier en charge. Les contributions ou réponses déjà engagées excluent cette transition. Le niveau de confidentialité, le périmètre hiérarchique et l’habilitation du destinataire sont revérifiés. Le journal d’audit référence les deux affectations sans texte libre. La notification de fin envoyée à l’ancien destinataire ne contient ni référence ni lien vers le courrier devenu inaccessible.
 
 La phase 2 implémente l’enregistrement initial `REGISTERED`. La transition vers `PENDING_ROUTING` et les affectations sont explicitement réservées à la phase suivante.
 
@@ -33,13 +37,21 @@ stateDiagram-v2
   DISPATCHED --> CLOSED
 ```
 
+La création d’une arrivée attribue sa référence officielle, par défaut `ARR-AAAA-000001`. Chaque exercice UTC et chaque préfixe ont leur compteur. Une révision du brouillon ajoute l’événement `OUTGOING_VERSION_CREATED` sans changer l’état `DRAFT` ou `RETURNED`. Le numéro de version du courrier augmente aussi lors des transitions de workflow.
+
 La phase 4 conserve chaque version de rédaction, lie approbation et signature à la version concernée, verrouille la version signée et attribue le numéro `DEP-AAAA-000001` dans une séquence transactionnelle.
 
 La phase 5 sépare le cycle documentaire du workflow métier : un original propre est stocké, puis les PDF/images sont placés en file OCR. Un échec OCR passe le document à `FAILED` sans annuler le courrier. Un courrier clôturé peut devenir `ARCHIVED`; sa réouverture exige un motif et le rôle `FUNCTIONAL_ADMIN` ou `AUDITOR`.
 
 La phase 6 persiste les notifications adressées aux utilisateurs à chaque événement métier important. Les échéances proches et dépassées sont créées par Celery Beat, sans doublon grâce à une clé d’idempotence ; un utilisateur ne peut consulter ou marquer comme lues que ses propres notifications.
 
-## Démonstration locale · ARR-WF-0001 et DEP-2026-000001
+## Clôture avec réponse
+
+L’agent soumet son projet et conserve la lecture des courriers. Seul un retour pour correction lui rend la rédaction. Le bureau du courrier sélectionne sur l’arrivée une réponse expédiée par le circuit officiel, rédigée par un autre compte. Il clôture l’arrivée puis l’archive. L’archivage du départ reste indépendant. Voir le [parcours de la démo actuelle](frontend.md).
+
+## Ancienne démonstration locale · ARR-WF-0001 et DEP-2026-000001
+
+Ce compte rendu historique précède la séparation des habilitations. Les interventions de clôture décrites ci-dessous ne correspondent plus aux permissions actuelles de l’agent.
 
 Le courrier entrant **ARR-WF-0001**, intitulé « Demande de réunion de coordination », et le projet de réponse **DEP-WF-0001** existaient déjà dans le jeu de démonstration. Le projet a reçu le numéro officiel **DEP-2026-000001** lors de son enregistrement. Les comptes ci-dessous désignent les intervenants de la démonstration locale.
 
@@ -97,3 +109,9 @@ flowchart TD
 ```
 
 Le statut métier final reste **Clôturé avec réponse** pour ARR-WF-0001 et **Clôturé** pour DEP-2026-000001. Les deux dossiers ont le statut d’archivage **Archivé** et la règle de conservation **Démonstration locale**. Avec `test-mail-office`, la navigation dans les deux sens et le téléchargement des deux PDF ont été vérifiés depuis les Archives. Le scan, la signature et l’expédition sont des éléments simulés du scénario local.
+
+### File du signataire
+
+Le compte portant le rôle `SIGNATORY` retrouve les courriers transmis à la signature (`PENDING_SIGNATURE`) sous « Mes courriers à traiter », avec l’action « Signer ». La référence ouvre directement le projet approuvé dans la file de signature. Le signataire peut consulter sa chronologie, signer hors de l’application, puis déposer le PDF signé. Le dépôt validé passe le courrier à `SIGNED`, verrouille cette version et transfère le dossier dans la liste du bureau du courrier pour l’enregistrement officiel.
+
+L’approbateur valide ou renvoie le projet pour correction et transmet le projet approuvé à la signature. Le bureau du courrier attribue ensuite le numéro officiel, consigne l’expédition et clôture le courrier.

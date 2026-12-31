@@ -1,13 +1,28 @@
-import { PortalPage } from "../../components/portal-page";
 import Link from "next/link";
+import { PortalPage } from "../../components/portal-page";
+import { getCurrentUser } from "../../lib/api";
+import { getAccessToken } from "../../lib/session";
+import { AdministrationAccess } from "./access";
+import { administrationTranslations } from "../../lib/admin-translations";
+import { withUiLocale } from "../../lib/locale-url";
 
-export default function AdministrationPage() {
-  return <PortalPage eyebrow="Gouvernance" title="Administration" intro="Les réglages fonctionnels de votre organisation.">
-    <section className="admin-grid">
-      <Link className="panel admin-card" href="/administration/entites"><p className="eyebrow">Organisation</p><h2>Entités et périmètres</h2><p>Gérez les unités responsables et leurs rattachements.</p><span className="coming-soon">Disponible avec le rôle administrateur</span></Link>
-      <Link className="panel admin-card" href="/administration/utilisateurs"><p className="eyebrow">Comptes</p><h2>Utilisateurs et rôles</h2><p>Créez les identités dans Keycloak et attribuez les rôles métier SYSGEC.</p><span className="coming-soon">Gestionnaire d’identité institutionnel</span></Link>
-      <Link className="panel admin-card" href="/administration/habilitations"><p className="eyebrow">Habilitations</p><h2>Rôles et accès</h2><p>Consultez les rôles fonctionnels utilisés par l’application.</p><span className="coming-soon">Accès réservé à l’administration</span></Link>
-      <Link className="panel admin-card" href="/administration/audit"><p className="eyebrow">Traçabilité</p><h2>Journal d’audit</h2><p>Consultez les événements sensibles et les exports réalisés.</p><span className="coming-soon">Lecture réservée aux auditeurs</span></Link>
-    </section>
+export default async function AdministrationPage({ searchParams }: { searchParams: Promise<{ lang?: string }> }) {
+  const locale = (await searchParams).lang === "ar" ? "ar" : "fr";
+  const t = administrationTranslations[locale];
+  const result = await getCurrentUser(await getAccessToken());
+  const access = result.data?.access;
+  return <PortalPage eyebrow={t.eyebrow} title={t.title} intro={t.intro} backLabel={t.back} language={locale}>
+    <div lang={locale} dir={locale === "ar" ? "rtl" : "ltr"}>
+    {result.state === "error" ? <p role="alert">{result.message}</p> :
+      access?.organization || access?.identities || access?.audit ? (
+        <section className="admin-grid">
+          {access.organization && <Link className="panel admin-card" href={withUiLocale("/administration/entites", locale)}><h2>{t.units}</h2><p>{t.unitsIntro}</p></Link>}
+          {access.organization && <Link className="panel admin-card" href={withUiLocale("/contacts", locale)}><h2>{t.contacts}</h2><p>{t.contactsIntro}</p></Link>}
+          {access.identities && <Link className="panel admin-card" href={withUiLocale("/administration/utilisateurs", locale)}><h2>{t.users}</h2><p>{t.usersIntro}</p></Link>}
+          {access.organization && <Link className="panel admin-card" href={withUiLocale("/administration/habilitations", locale)}><h2>{t.permissions}</h2><p>{t.permissionsIntro}</p></Link>}
+          {access.audit && <Link className="panel admin-card" href={withUiLocale("/administration/audit", locale)}><h2>{t.audit}</h2><p>{t.auditIntro}</p></Link>}
+        </section>
+      ) : <AdministrationAccess status={result.state === "ready" ? 403 : result.status} path="/administration" locale={locale} />}
+    </div>
   </PortalPage>;
 }

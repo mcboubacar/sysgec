@@ -1,5 +1,10 @@
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
+KEYCLOAK_SERVICE_GRANTS = Counter(
+    "sysgec_keycloak_service_token_requests_total",
+    "Demandes de jeton de service adressées à Keycloak",
+)
+
 HTTP_REQUESTS = Counter(
     "sysgec_http_requests_total",
     "Nombre de requêtes HTTP traitées",

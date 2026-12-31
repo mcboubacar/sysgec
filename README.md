@@ -4,10 +4,14 @@ Application institutionnelle de gestion électronique du courrier administratif.
 
 Les phases 1 à 7 fournissent le socle technique, l’organisation, l’authentification OIDC, les workflows entrant/départ, le dépôt documentaire sécurisé, l’OCR asynchrone, la recherche, l’archivage, les notifications internes, les tableaux de bord, les exports contrôlés, la sécurité applicative, la résilience, la sauvegarde/restauration et la supervision. Le frontend dispose maintenant d’un premier poste de pilotage métier ; son branchement API/OIDC et ses écrans détaillés restent à finaliser. Le détail figure dans [`docs/implementation-plan.md`](docs/implementation-plan.md).
 
+Pour une première installation, copiez `.env.example` vers `.env`, puis démarrez le projet Compose `sysgec`.
+
 ```bash
 cp .env.example .env
-docker compose up --build postgres keycloak object-storage object-storage-init redis antivirus backend worker scheduler frontend
+docker compose up --build
 ```
+
+Pour une installation existante, conservez votre fichier `.env` et votre clé RustFS. Le Compose principal charge la clé depuis le [fichier local RustFS](docs/deployment.md).
 
 API : `http://localhost:8000/docs` — Frontend : `http://localhost:3000`.
 

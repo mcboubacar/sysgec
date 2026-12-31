@@ -1,0 +1,5 @@
+# ADR 0008 — Rappels individuels et date d’expédition
+
+Une tâche périodique peut être rejouée ou exécutée simultanément. Une clé commune à toute une entité prive certains agents de rappel. La clé unique de notification associe donc le courrier, le type de rappel, l’échéance en UTC et le destinataire. La base arbitre les insertions concurrentes. Seules les insertions réussies alimentent le compteur de la tâche. Une ancienne clé reste valable pour son destinataire initial, sans modifier son état de lecture.
+
+Le statut du courrier évolue après expédition et un courrier peut avoir plusieurs preuves. Le tableau de bord et les exports retiennent la première expédition justifiée avant de filtrer par période. Cette règle évite de compter un renvoi dans une seconde période et préserve le décompte après clôture. Les nouveaux départs sont rattachés à l’entité du créateur. Les dossiers historiques sans rattachement restent regroupés sous « Sans entité » sans déduire leur origine des affectations actuelles.

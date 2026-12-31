@@ -1,0 +1,6 @@
+external_reference,unit_alias,confidentiality,subject,keyword,document_term,assignee_alias
+PIL-CONF-A-R01,A,RESTRICTED,Note fictive sur les collections,collection-restreinte,atlasrestreint,A_LOW
+PIL-CONF-A-R02,A,RESTRICTED,Note fictive sur les salles,salle-restreinte,orionrestreint,A_HIGH
+PIL-CONF-A-C01,A,CONFIDENTIAL,Note fictive sur les contrats,contrat-confidentiel,nebulaconfidentiel,A_HIGH
+PIL-CONF-A-H01,A,HIGHLY_CONFIDENTIAL,Note fictive sur les systèmes,systeme-hautement-confidentiel,zenithhautementconfidentiel,A_HIGH
+PIL-CONF-B-R01,B,RESTRICTED,Note fictive sur les équipements,equipement-restreint,cometerestreinte,B_HIGH
