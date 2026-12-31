@@ -24,4 +24,4 @@ RUN useradd --system --uid 10001 --create-home sysgec \
     && mkdir -p /var/lib/beat \
     && chown -R sysgec:sysgec /app /var/lib/beat
 USER sysgec
-CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

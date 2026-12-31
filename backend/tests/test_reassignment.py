@@ -87,12 +87,12 @@ async def test_reassignment_preserves_history_notifies_and_revokes_old_handler(
     async def router():
         return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"], unit_ids=[bureau_id])
 
-    app.dependency_overrides[current_user] = router
     routed = await client.post(
         f"/api/v1/correspondences/{identifier}/submit-routing",
         json={"expected_row_version": archived.json()["row_version"]},
     )
     assert routed.status_code == 200
+    app.dependency_overrides[current_user] = router
     assigned = await client.post(
         f"/api/v1/correspondences/{identifier}/assign",
         json={

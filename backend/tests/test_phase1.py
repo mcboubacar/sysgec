@@ -107,16 +107,57 @@ async def test_routing_requires_archived_scan(client):
         },
     )
 
-    async def routing_authority():
-        return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"])
+    async def mail_office():
+        return UserContext(subject="subject-1", roles=["MAIL_OFFICE"])
 
-    app.dependency_overrides[current_user] = routing_authority
+    app.dependency_overrides[current_user] = mail_office
     response = await client.post(
         f"/api/v1/correspondences/{incoming.json()['id']}/submit-routing",
         json={"expected_row_version": 1},
     )
     assert response.status_code == 409
     assert "scan" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_mail_office_needs_clearance_to_transmit_sensitive_incoming(client):
+    from app.main import app
+
+    async def cleared_office():
+        return UserContext(subject="subject-1", roles=["MAIL_OFFICE", "CLEARANCE_RESTRICTED"])
+
+    app.dependency_overrides[current_user] = cleared_office
+    incoming = await client.post(
+        "/api/v1/incoming",
+        json={
+            "subject": "Transmission réservée",
+            "received_at": "2026-12-14T10:00:00Z",
+            "confidentiality": "RESTRICTED",
+            "sender": {"name": "Expéditeur"},
+        },
+    )
+    assert incoming.status_code == 201
+    identifier = incoming.json()["id"]
+    document = await client.post(
+        f"/api/v1/correspondences/{identifier}/documents",
+        files={"file": ("scan.pdf", sample_pdf(), "application/pdf")},
+    )
+    assert document.status_code == 201
+    archived = await client.post(
+        f"/api/v1/incoming/{identifier}/scan-archive",
+        json={"document_id": document.json()["id"]},
+    )
+    assert archived.status_code == 200
+
+    async def uncleared_office():
+        return UserContext(subject="subject-1", roles=["MAIL_OFFICE"])
+
+    app.dependency_overrides[current_user] = uncleared_office
+    url = f"/api/v1/correspondences/{identifier}/submit-routing"
+    payload = {"expected_row_version": archived.json()["row_version"]}
+    assert (await client.post(url, json=payload)).status_code == 403
+    app.dependency_overrides[current_user] = cleared_office
+    assert (await client.post(url, json=payload)).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -183,11 +224,19 @@ async def test_routing_assignment_processing_and_motivated_closure(client):
         return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"])
 
     app.dependency_overrides[current_user] = routing_authority
+    denied = await client.post(
+        f"/api/v1/correspondences/{correspondence['id']}/submit-routing",
+        json={"expected_row_version": 1},
+    )
+    assert denied.status_code == 403
+    app.dependency_overrides[current_user] = office
     submitted = await client.post(
         f"/api/v1/correspondences/{correspondence['id']}/submit-routing",
         json={"expected_row_version": 1},
     )
     assert submitted.status_code == 200
+    assert submitted.json()["status"] == "PENDING_ROUTING"
+    app.dependency_overrides[current_user] = routing_authority
     path = f"/api/v1/correspondences/{correspondence['id']}"
     copy = {"expected_row_version": 2, "organizational_unit_id": unit_id, "purpose": "INFORMATION"}
     assert (await client.post(path + "/assign", json=copy)).status_code == 422
@@ -306,10 +355,10 @@ async def test_stale_transition_is_rejected(client):
         json={"document_id": scanned.json()["id"]},
     )
 
-    async def routing_authority():
-        return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"])
+    async def mail_office():
+        return UserContext(subject="subject-1", roles=["MAIL_OFFICE"])
 
-    app.dependency_overrides[current_user] = routing_authority
+    app.dependency_overrides[current_user] = mail_office
     first = await client.post(
         f"/api/v1/correspondences/{incoming.json()['id']}/submit-routing",
         json={"expected_row_version": 1},

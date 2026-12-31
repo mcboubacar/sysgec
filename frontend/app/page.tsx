@@ -25,6 +25,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ l
   const userResult = await getCurrentUser(token);
   if (userResult.state !== "ready") redirect(arabic ? "/connexion?lang=ar" : "/connexion");
   const { access, roles, display_name: displayName } = userResult.data;
+  const canRegisterIncoming = roles.includes("MAIL_OFFICE");
   const canRoute = roles.includes("ROUTING_AUTHORITY");
   const canTreat = access.tasks && roles.some((role) => ["UNIT_MANAGER", "CASE_OFFICER"].includes(role));
   const canSign = roles.includes("SIGNATORY");
@@ -98,7 +99,8 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ l
               <h2 id="welcome-title">{t.tracking}</h2>
             </div>
             <div className="welcome-actions">
-              {access.incoming && <Link className="primary-button" href={incomingHref}>{t.incoming}</Link>}
+              {canRegisterIncoming && <Link className="primary-button" href={arabic ? "/registre/nouveau?lang=ar" : "/registre/nouveau"}>{t.createIncoming}</Link>}
+              {access.incoming && <Link className={canRegisterIncoming ? "secondary-button light" : "primary-button"} href={incomingHref}>{t.incoming}</Link>}
               {access.outgoing && <Link className="secondary-button light" href={outgoingHref}>{t.outgoing}</Link>}
               {canInitiateOutgoing && <Link className="secondary-button light" href={arabic ? "/sortant/nouveau?lang=ar" : "/sortant/nouveau"}>{t.createOutgoing}</Link>}
               {access.archives && <Link className="secondary-button light" href={archivesHref}>{t.archives}</Link>}

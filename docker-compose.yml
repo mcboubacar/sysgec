@@ -78,7 +78,7 @@ services:
       redis: {condition: service_healthy}
   worker:
     build: {context: ./backend, dockerfile: Dockerfile}
-    command: uv run celery -A app.worker.celery_app worker --loglevel=INFO
+    command: celery -A app.worker.celery_app worker --loglevel=INFO
     env_file: [.env]
     environment:
       DATABASE_URL: postgresql+psycopg://sysgec:sysgec@postgres:5432/sysgec
@@ -95,7 +95,7 @@ services:
       redis: {condition: service_healthy}
   scheduler:
     build: {context: ./backend, dockerfile: Dockerfile}
-    command: uv run celery -A app.worker.celery_app beat --loglevel=INFO
+    command: celery -A app.worker.celery_app beat --loglevel=INFO
     env_file: [.env]
     environment:
       DATABASE_URL: postgresql+psycopg://sysgec:sysgec@postgres:5432/sysgec

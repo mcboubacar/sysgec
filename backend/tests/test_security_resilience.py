@@ -37,12 +37,12 @@ async def test_unit_scope_cannot_read_correspondence_assigned_elsewhere(client):
     async def routing_authority():
         return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"])
 
-    app.dependency_overrides[current_user] = routing_authority
     correspondence_id = incoming.json()["id"]
     submitted = await client.post(
         f"/api/v1/correspondences/{correspondence_id}/submit-routing",
         json={"expected_row_version": 1},
     )
+    app.dependency_overrides[current_user] = routing_authority
     assigned = await client.post(
         f"/api/v1/correspondences/{correspondence_id}/assign",
         json={"expected_row_version": 2, "organizational_unit_id": unit_a.json()["id"]},
@@ -135,12 +135,12 @@ async def test_concurrent_assignment_version_is_rejected(client):
     async def routing_authority():
         return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"])
 
-    app.dependency_overrides[current_user] = routing_authority
     correspondence_id = incoming.json()["id"]
     submitted = await client.post(
         f"/api/v1/correspondences/{correspondence_id}/submit-routing",
         json={"expected_row_version": 1},
     )
+    app.dependency_overrides[current_user] = routing_authority
     first = await client.post(
         f"/api/v1/correspondences/{correspondence_id}/assign",
         json={"expected_row_version": 2, "organizational_unit_id": unit.json()["id"]},

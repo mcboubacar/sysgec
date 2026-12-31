@@ -205,7 +205,7 @@ def main() -> None:
                 ).json()
             if record["status"] == "REGISTERED":
                 record = call(
-                    client, tokens["test-routing"], "POST", path + "/submit-routing",
+                    client, tokens["test-mail-office"], "POST", path + "/submit-routing",
                     json={"expected_row_version": record["row_version"]},
                 ).json()
             if record["status"] == "PENDING_ROUTING":

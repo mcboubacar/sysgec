@@ -1573,10 +1573,11 @@ async def _transition(
 async def submit_routing(
     correspondence_id: uuid.UUID,
     payload: TransitionCommand,
-    user: UserContext = Depends(require_role(RoleCode.ROUTING_AUTHORITY)),
+    user: UserContext = Depends(require_role(RoleCode.MAIL_OFFICE)),
     session: AsyncSession = Depends(get_session),
 ):
     correspondence = await _locked_incoming(session, correspondence_id)
+    await _ensure_routing_clearance(session, user, correspondence)
     _check_version(correspondence, payload.expected_row_version)
     _check_status(correspondence, IncomingStatus.REGISTERED)
     details = await session.scalar(
@@ -1588,10 +1589,18 @@ async def submit_routing(
             detail="Le scan du courrier doit être déposé et archivé avant la ventilation",
         )
     actor = await _actor(session, user)
-    routing_unit = await session.get(OrganizationalUnit, actor.organizational_unit_id)
+    routing_units = {
+        recipient.organizational_unit_id
+        for recipient in await users_for_roles(session, {RoleCode.ROUTING_AUTHORITY})
+    }
+    routing_unit = (
+        await session.get(OrganizationalUnit, next(iter(routing_units)))
+        if len(routing_units) == 1
+        else None
+    )
     await _transition(
         session, correspondence, actor, IncomingStatus.PENDING_ROUTING, "SUBMITTED_FOR_ROUTING",
-        destination=unit_label(routing_unit) if routing_unit else None,
+        destination=unit_label(routing_unit) if routing_unit else "Autorité de ventilation",
     )
     return await _commit_incoming(session, correspondence)
 

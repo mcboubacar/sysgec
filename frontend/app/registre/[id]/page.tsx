@@ -133,7 +133,7 @@ export default async function CorrespondencePage({ params, searchParams }: {
           <label>{t.scanFile}<input name="file" type="file" accept="application/pdf" required /></label>
         </WorkflowForm>
       )}
-      {route && item?.status === "REGISTERED" && hasScan && <WorkflowForm {...props} command="submit-routing" label={t.submitRouting}/>}
+      {user?.roles.includes("MAIL_OFFICE") && item?.status === "REGISTERED" && hasScan && <WorkflowForm {...props} command="submit-routing" label={t.submitRouting}/>}
       {route && (item?.status === "PENDING_ROUTING" || item?.needs_routing_repair) && <WorkflowForm {...props} command="assign" label={item.needs_routing_repair ? t.repair : t.assign}>
         {item.needs_routing_repair && <p>{t.repairMessage}</p>}
         {sensitiveAssignment ? <SensitiveAssignment units={routingUnits} candidates={assignees} unavailableUnits={unavailableUnits} locale={locale} />

@@ -123,12 +123,12 @@ async def test_history_shows_receiving_unit_and_omits_technical_events(client):
     async def routing_authority():
         return UserContext(subject="subject-1", roles=["ROUTING_AUTHORITY"])
 
-    app.dependency_overrides[current_user] = routing_authority
     routed = await client.post(
         f"/api/v1/correspondences/{identifier}/submit-routing",
         json={"expected_row_version": archived.json()["row_version"]},
     )
     assert routed.status_code == 200
+    app.dependency_overrides[current_user] = routing_authority
     actor_unit_id = (await client.get("/api/v1/me")).json()["organizational_unit_id"]
     assigned = await client.post(
         f"/api/v1/correspondences/{identifier}/assign",
@@ -171,7 +171,7 @@ async def test_history_shows_receiving_unit_and_omits_technical_events(client):
     assert [event["action"] for event in history.json()] == [
         "REGISTERED", "SUBMITTED_FOR_ROUTING", "ASSIGNED"
     ]
-    assert history.json()[1]["destination"] == "Bureau courrier (BC)"
+    assert history.json()[1]["destination"] == "Autorité de ventilation"
     assert history.json()[2]["destination"] == "Bureau courrier (BC)"
     second_page = await client.get(url, params={"offset": 1, "limit": 1})
     assert [event["action"] for event in second_page.json()] == ["SUBMITTED_FOR_ROUTING"]

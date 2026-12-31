@@ -15,7 +15,7 @@ stateDiagram-v2
   PENDING_REPLY --> CLOSED_WITH_REPLY
 ```
 
-Le workflow courrier et les transitions dédiées sont ajoutés par phases. Aucun endpoint générique de changement de statut ne sera introduit.
+Le workflow courrier et les transitions dédiées sont ajoutés par phases. Aucun endpoint générique de changement de statut ne sera introduit. Le bureau du courrier enregistre l'arrivée, archive son scan validé et transmet le dossier à la ventilation. L'autorité de ventilation affecte ensuite l'unité responsable ou transmet une copie pour information.
 
 La réaffectation est une commande dédiée à la ventilation. Elle est possible depuis `ASSIGNED` ou `IN_PROGRESS`, tant que le courrier n’est pas archivé. L’affectation précédente est terminée et conservée ; une seule affectation responsable pour action reste active. Le nouveau destinataire prend ensuite le courrier en charge. Les contributions ou réponses déjà engagées excluent cette transition. Le niveau de confidentialité, le périmètre hiérarchique et l’habilitation du destinataire sont revérifiés. Le journal d’audit référence les deux affectations sans texte libre. La notification de fin envoyée à l’ancien destinataire ne contient ni référence ni lien vers le courrier devenu inaccessible.
 

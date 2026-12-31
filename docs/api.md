@@ -12,7 +12,7 @@
 | GET | `/api/v1/correspondences/{id}` | Bureau du courrier, autorité de ventilation ou destinataire habilité |
 | GET | `/api/v1/correspondences/{id}/history?offset=0&limit=50` | habilitation métier et périmètre décrits ci-dessous ; destination exposée, événements techniques de mots-clés et scan masqués avant pagination |
 | GET | `/api/v1/tasks/me?offset=0&limit=50` | Files d’intervention selon les rôles, affectations et unités du compte courant |
-| POST | `/api/v1/correspondences/{id}/submit-routing` | `ROUTING_AUTHORITY` |
+| POST | `/api/v1/correspondences/{id}/submit-routing` | `MAIL_OFFICE`, après archivage du scan ; l’affectation reste réservée à `ROUTING_AUTHORITY` |
 | POST | `/api/v1/correspondences/{id}/assign` | `ROUTING_AUTHORITY` |
 | POST | `/api/v1/correspondences/{id}/reassign` | `ROUTING_AUTHORITY` habilité au niveau du courrier ; état `ASSIGNED` ou `IN_PROGRESS`, version attendue, destinataire dans son périmètre |
 | POST | `/api/v1/correspondences/{id}/assign-copy` | `ROUTING_AUTHORITY` |

@@ -268,9 +268,9 @@ def main() -> None:
                     "test-mail-office", "POST", "/incoming/" + identifier + "/scan-archive",
                     json={"document_id": uploaded["id"]},
                 )
-                current = call("test-routing", "GET", path).json()
+                current = call("test-mail-office", "GET", path).json()
                 call(
-                    "test-routing", "POST", path + "/submit-routing",
+                    "test-mail-office", "POST", path + "/submit-routing",
                     json={"expected_row_version": current["row_version"]},
                 )
                 current = call("test-routing", "GET", path).json()
