@@ -34,7 +34,7 @@ jobs:
       - name: Build the bilingual static site
         env:
           SYSGEC_PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
-          SYSGEC_PAGES_LOGIN_URL: ""
+          SYSGEC_PAGES_LOGIN_URL: ${{ vars.SYSGEC_PAGES_LOGIN_URL }}
         run: node frontend/landing-export/build.mjs
       - uses: actions/upload-pages-artifact@v4
         with:

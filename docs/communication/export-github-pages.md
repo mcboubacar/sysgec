@@ -25,6 +25,10 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory frontend/landing-export
 
 ## Publication GitHub Pages
 
-GitHub Pages publie la vitrine via le [workflow de publication](../../.github/workflows/pages.yml) à chaque push sur la branche `sysgec` du dépôt `mcboubacar/sysgec`. Le workflow récupère le préfixe dans la configuration Pages, construit la vitrine et publie uniquement le contenu de `frontend/landing-export/out/`. Il peut aussi être relancé manuellement depuis GitHub Actions sur la branche `sysgec`. Le workflow laisse `SYSGEC_PAGES_LOGIN_URL` vide pour que le bouton de connexion reste masqué.
+GitHub Pages publie la vitrine via le [workflow de publication](../../.github/workflows/pages.yml) à chaque push sur la branche `sysgec` du dépôt `mcboubacar/sysgec`. Le workflow récupère le préfixe dans la configuration Pages, construit la vitrine et publie uniquement le contenu de `frontend/landing-export/out/`.
+
+Lorsque l’application sera accessible, créer la variable de dépôt `SYSGEC_PAGES_LOGIN_URL` dans [Settings → Secrets and variables → Actions → Variables](https://github.com/mcboubacar/sysgec/settings/variables/actions). Indiquer l’URL HTTPS publique de sa page de connexion, sans identifiants, paramètres ni fragment. La version arabe ajoute `?lang=ar`. Le bouton reste masqué si la variable est absente ou vide.
+
+Après avoir ajouté, modifié ou supprimé la variable, relancer le workflow **Publish SYSGEC landing page** depuis GitHub Actions avec **Run workflow**, sur la branche `sysgec`. La valeur est lue à chaque nouvelle construction de la vitrine.
 
 Les [adresses de la page française](https://mcboubacar.github.io/sysgec/fr/) et de la [page arabe](https://mcboubacar.github.io/sysgec/ar/) sont reprises dans [les deux courriels](prospection-b2b.md). Après chaque publication, vérifier les deux pages, les vidéos et, si le bouton est affiché, la destination du lien de connexion.
