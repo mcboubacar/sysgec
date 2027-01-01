@@ -4,6 +4,8 @@ Application institutionnelle de gestion électronique du courrier administratif.
 
 **Vitrine bilingue** · [Français](https://mcboubacar.github.io/sysgec/fr/) · [العربية](https://mcboubacar.github.io/sysgec/ar/)
 
+Quand l’application sera accessible, renseignez l’URL HTTPS de sa page de connexion dans la variable de dépôt `SYSGEC_PAGES_LOGIN_URL`, sous [Settings → Secrets and variables → Actions → Variables](https://github.com/mcboubacar/sysgec/settings/variables/actions). Pour republier la vitrine, ouvrez [Publish SYSGEC landing page](https://github.com/mcboubacar/sysgec/actions/workflows/pages.yml), cliquez sur **Run workflow** et sélectionnez la branche `sysgec`. Le bouton **Se connecter** reste masqué tant que la variable est absente ou vide.
+
 Les phases 1 à 7 fournissent le socle technique, l’organisation, l’authentification OIDC, les workflows entrant/départ, le dépôt documentaire sécurisé, l’OCR asynchrone, la recherche, l’archivage, les notifications internes, les tableaux de bord, les exports contrôlés, la sécurité applicative, la résilience, la sauvegarde/restauration et la supervision. Le frontend dispose maintenant d’un premier poste de pilotage métier ; son branchement API/OIDC et ses écrans détaillés restent à finaliser. Le détail figure dans [`docs/implementation-plan.md`](docs/implementation-plan.md).
 
 Pour une première installation, copiez `.env.example` vers `.env`, puis démarrez le projet Compose `sysgec`.
