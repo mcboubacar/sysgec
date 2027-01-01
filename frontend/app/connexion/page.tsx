@@ -31,6 +31,11 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
         )}
         <a className="primary-button dark login-button" href={`/api/auth/login?returnTo=${encodeURIComponent(home)}`}>{t.button}</a>
         <small>{t.help}</small>
+        <small>
+          <Link href={withUiLocale("/presentation", locale)} hrefLang={locale}>
+            {locale === "ar" ? "تعرّف على SYSGEC" : "Découvrir SYSGEC"} <span aria-hidden="true">{locale === "ar" ? "←" : "→"}</span>
+          </Link>
+        </small>
       </section>
     </main>
   );

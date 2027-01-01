@@ -2,6 +2,8 @@
 .env.*
 node_modules
 .next
+landing-export/.next
+landing-export/out
 test-results
 playwright-report
 coverage

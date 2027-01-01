@@ -1,0 +1,71 @@
+1
+00:00:00,320 --> 00:00:04,550
+Lundi, votre équipe reçoit une invitation
+à une réunion de coordination.
+
+2
+00:00:04,750 --> 00:00:07,880
+Il faut confirmer votre participation
+avant vendredi.
+
+3
+00:00:08,420 --> 00:00:10,730
+Jeudi, votre partenaire rappelle.
+
+4
+00:00:11,000 --> 00:00:13,550
+Vous retrouvez l’invitation.
+
+5
+00:00:14,580 --> 00:00:16,000
+Qui devait répondre ?
+
+6
+00:00:16,350 --> 00:00:18,820
+Et surtout, la confirmation
+est-elle partie ?
+
+7
+00:00:19,270 --> 00:00:21,960
+Reprenons depuis lundi, avec SYSGEC.
+
+8
+00:00:22,220 --> 00:00:26,180
+Le bureau du courrier enregistre
+l’invitation et joint le document.
+
+9
+00:00:26,490 --> 00:00:28,790
+Le dossier a désormais une référence.
+
+10
+00:00:29,220 --> 00:00:31,940
+La personne chargée de répondre
+retrouve la demande
+
+11
+00:00:31,940 --> 00:00:35,150
+et son échéance dans sa liste de tâches.
+
+12
+00:00:35,500 --> 00:00:38,500
+Elle prépare la réponse pour validation.
+
+13
+00:00:41,070 --> 00:00:46,040
+Une fois la réponse envoyée,
+le bureau du courrier consigne l’expédition.
+
+14
+00:00:46,120 --> 00:00:49,330
+Au téléphone, vous pouvez
+confirmer la date d’envoi
+
+15
+00:00:49,330 --> 00:00:51,860
+et retrouver le courrier signé.
+
+16
+00:00:52,120 --> 00:00:56,270
+Et dans votre organisation,
+quel courrier aimeriez-vous suivre ainsi ?

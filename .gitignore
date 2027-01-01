@@ -7,6 +7,9 @@ backend/.venv/
 frontend/node_modules/
 frontend/.next/
 frontend/.next-docker/
+frontend/landing-export/.next/
+frontend/landing-export/next-env.d.ts
+frontend/landing-export/out/
 frontend/playwright-report/
 frontend/test-results/
 backups/

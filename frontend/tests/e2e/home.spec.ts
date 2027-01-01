@@ -17,7 +17,11 @@ test("le registre protège l’accès sans session OIDC", async ({ page }) => {
 
 test("la page de connexion propose le démarrage OIDC", async ({ page }) => {
   await page.goto("/connexion");
-  await expect(page.getByRole("link", { name: "Se connecter" })).toHaveAttribute("href", "/api/auth/login?returnTo=/");
+  const href = await page.getByRole("link", { name: "Se connecter" }).getAttribute("href");
+  const login = new URL(href!, page.url());
+  expect(login.origin).toBe(new URL(page.url()).origin);
+  expect(login.pathname).toBe("/api/auth/login");
+  expect(login.searchParams.getAll("returnTo")).toEqual(["/"]);
 });
 
 test("la recherche protège le formulaire sans session", async ({ page }) => {
