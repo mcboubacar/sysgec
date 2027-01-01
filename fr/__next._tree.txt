@@ -1,0 +1,5 @@
+:HL["/sysgec/_next/static/css/e0b12508aa2726b4.css","style"]
+:HL["/sysgec/_next/static/css/33ad2eebb9f808e8.css","style"]
+2:[["children",{"s":"__PAGE__","h":160}]]
+1:[["children",{"s":{"n":"locale","t":"d","k":"fr","s":["_not-found","_global-error"]},"h":131184,"c":"$Q2"}]]
+0:{"b":"1h07oFGA9s8mVnhrUDqZD","t":{"t":{"s":"","h":262224,"c":"$Q1"}}}
