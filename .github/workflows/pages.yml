@@ -1,0 +1,54 @@
+name: Publish SYSGEC landing page
+
+on:
+  push:
+    branches: [sysgec]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/sysgec'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/configure-pages@v5
+        id: pages
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+      - name: Build the bilingual static site
+        env:
+          SYSGEC_PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          SYSGEC_PAGES_LOGIN_URL: ""
+        run: node frontend/landing-export/build.mjs
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: frontend/landing-export/out
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

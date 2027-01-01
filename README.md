@@ -30,7 +30,7 @@ git switch sysgec
 git push
 ```
 
-Cette commande envoie uniquement `sysgec` aux deux dépôts, sans opération de fusion. GitLab reçoit automatiquement `ci.skip` et affiche le pipeline de branche comme ignoré, avec zéro job exécuté. Le workflow GitHub Actions actuel exclut `sysgec` de ses déclencheurs de push.
+Cette commande envoie uniquement `sysgec` aux deux dépôts, sans opération de fusion. GitLab reçoit automatiquement `ci.skip` et affiche le pipeline de branche comme ignoré, avec zéro job exécuté. Sur GitHub, le [workflow Pages](.github/workflows/pages.yml) republie la vitrine à chaque push sur `sysgec`.
 
 ### Configuration d’un nouveau clone
 

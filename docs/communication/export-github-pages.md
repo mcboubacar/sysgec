@@ -25,6 +25,6 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory frontend/landing-export
 
 ## Publication GitHub Pages
 
-GitHub Pages publie la vitrine depuis la racine de la branche `gh-pages` du dépôt `mcboubacar/sysgec`. Cette branche contient uniquement l’export statique. Pour la mettre à jour, reconstruire avec le préfixe `/sysgec`, puis publier le contenu de `frontend/landing-export/out/`, y compris `.nojekyll`.
+GitHub Pages publie la vitrine via le [workflow de publication](../../.github/workflows/pages.yml) à chaque push sur la branche `sysgec` du dépôt `mcboubacar/sysgec`. Le workflow récupère le préfixe dans la configuration Pages, construit la vitrine et publie uniquement le contenu de `frontend/landing-export/out/`. Il peut aussi être relancé manuellement depuis GitHub Actions sur la branche `sysgec`. Le workflow laisse `SYSGEC_PAGES_LOGIN_URL` vide pour que le bouton de connexion reste masqué.
 
 Les [adresses de la page française](https://mcboubacar.github.io/sysgec/fr/) et de la [page arabe](https://mcboubacar.github.io/sysgec/ar/) sont reprises dans [les deux courriels](prospection-b2b.md). Après chaque publication, vérifier les deux pages, les vidéos et, si le bouton est affiché, la destination du lien de connexion.
